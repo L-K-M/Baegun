@@ -31,9 +31,11 @@ The CI workflow has two parallel jobs, then builds the Linux packages:
   `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
   and `cargo test --workspace`. `Swatinem/rust-cache` caches the cargo build between
   runs.
-- **Linux deb and rpm** and **Linux rpm check and Flatpak** — build the `.deb`
-  and the `.rpm`, install the `.rpm` in clean Fedora and openSUSE containers
-  (`scripts/test-rpm.sh`), and repack the `.deb` as a Flatpak
+- **Linux deb, rpm and AppImage** and **Linux rpm check and Flatpak** build the
+  `.deb`, the `.rpm` and the AppImage, install the `.rpm` in clean Fedora and
+  openSUSE containers (`scripts/test-rpm.sh`), take a library out of the
+  AppImage that has to come from the system
+  (`scripts/appimage-system-libraries.sh`), and repack the `.deb` as a Flatpak
   (`scripts/build-flatpak.sh`).
 
 Baegun is a Cargo workspace (`crates/baegun-core`, `crates/baegun-cli`,
@@ -88,8 +90,9 @@ The workflow:
    - Linux (`ubuntu-22.04`) — `.deb`, `.rpm`, `.AppImage`
    - Windows (`windows-latest`) — `.msi` / `.exe`
 
-   A further job takes the `.deb` and the `.rpm` from the draft, installs the
-   `.rpm` on Fedora and openSUSE, and adds the `.flatpak`.
+   A further job takes the Linux packages from the draft, installs the `.rpm`
+   on Fedora and openSUSE, replaces the AppImage with one that leaves the
+   system's libraries out, and adds the `.flatpak`.
 
    The `bundle.targets` in `src-tauri/tauri.conf.json` is `"all"`, so each runner
    produces every installer format native to its platform.
