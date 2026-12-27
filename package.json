@@ -14,7 +14,7 @@
     "prepare": "husky",
     "tauri": "tauri"
   },
-  "license": "MIT",
+  "license": "Unlicense",
   "dependencies": {
     "@lkmc/system7-ui": "^0.2.1",
     "@tauri-apps/api": "^2",
