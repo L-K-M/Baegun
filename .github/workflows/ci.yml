@@ -103,3 +103,90 @@ jobs:
 
       - name: Test
         run: cargo test --workspace
+
+  # The Linux packages a release attaches. The release builds the .deb and the
+  # .rpm on this Ubuntu version too, so they run on older distributions.
+  linux-bundles:
+    name: Linux deb and rpm
+    needs: [frontend, rust]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: bundles
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build the .deb and the .rpm
+        run: npm run tauri -- build --bundles deb,rpm
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-bundles
+          path: |
+            target/release/bundle/deb/*.deb
+            target/release/bundle/rpm/*.rpm
+          if-no-files-found: error
+          retention-days: 7
+
+  linux-packages:
+    name: Linux rpm check and Flatpak
+    needs: linux-bundles
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-bundles
+          path: bundles
+
+      - name: Install the .rpm on Fedora and openSUSE
+        run: scripts/test-rpm.sh bundles/rpm/*.rpm
+
+      - name: Install Flatpak tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder elfutils
+          # Ubuntu 24.04 denies the unprivileged user namespaces bubblewrap
+          # (flatpak's sandbox helper) builds in.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Build the Flatpak
+        run: scripts/build-flatpak.sh bundles/deb/*.deb
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-flatpak
+          path: dist/*.flatpak
+          if-no-files-found: error
+          retention-days: 7

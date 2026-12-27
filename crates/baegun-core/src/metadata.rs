@@ -392,8 +392,10 @@ fn decode_pdf_hex_string(raw: &str) -> Option<String> {
 
     if bytes.starts_with(&[0xFE, 0xFF]) {
         let units = bytes[2..]
-            .chunks_exact(2)
-            .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]))
+            .as_chunks()
+            .0
+            .iter()
+            .map(|unit| u16::from_be_bytes(*unit))
             .collect::<Vec<_>>();
         return String::from_utf16(&units).ok();
     }

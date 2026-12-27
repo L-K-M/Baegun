@@ -14,7 +14,7 @@ the relevant secrets are present.
 
 ## Continuous integration (`ci.yml`)
 
-The CI workflow has two parallel jobs:
+The CI workflow has two parallel jobs, then builds the Linux packages:
 
 - **Frontend (check & build)** — installs npm dependencies with `npm ci`, runs
   `npm run check` (`svelte-kit sync` + `svelte-check`), then builds the frontend.
@@ -31,6 +31,10 @@ The CI workflow has two parallel jobs:
   `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
   and `cargo test --workspace`. `Swatinem/rust-cache` caches the cargo build between
   runs.
+- **Linux deb and rpm** and **Linux rpm check and Flatpak** — build the `.deb`
+  and the `.rpm`, install the `.rpm` in clean Fedora and openSUSE containers
+  (`scripts/test-rpm.sh`), and repack the `.deb` as a Flatpak
+  (`scripts/build-flatpak.sh`).
 
 Baegun is a Cargo workspace (`crates/baegun-core`, `crates/baegun-cli`,
 `src-tauri`), so the cargo steps use `--workspace` to cover every member.
@@ -83,6 +87,9 @@ The workflow:
    - macOS Intel (`x86_64-apple-darwin`) — `.dmg` / `.app`
    - Linux (`ubuntu-22.04`) — `.deb`, `.rpm`, `.AppImage`
    - Windows (`windows-latest`) — `.msi` / `.exe`
+
+   A further job takes the `.deb` and the `.rpm` from the draft, installs the
+   `.rpm` on Fedora and openSUSE, and adds the `.flatpak`.
 
    The `bundle.targets` in `src-tauri/tauri.conf.json` is `"all"`, so each runner
    produces every installer format native to its platform.

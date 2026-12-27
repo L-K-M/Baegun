@@ -22,6 +22,16 @@ Before cache or Mistral work begins, Baegun rejects an output path that identifi
 > [!IMPORTANT]
 > LLM Disclosure: Much of this code base was written with the help of large language models — AI coding agents working from the [`AGENTS.md`](AGENTS.md) implementation handoff, which is kept in sync with the code.
 
+## Install on Linux
+
+The [latest release](https://github.com/L-K-M/Baegun/releases/latest) has x86_64 packages:
+
+- Debian, Ubuntu: `sudo apt install ./Baegun_<version>_amd64.deb`
+- Fedora: `sudo dnf install ./Baegun-<version>-1.x86_64.rpm`
+- openSUSE: `sudo zypper install --allow-unsigned-rpm ./Baegun-<version>-1.x86_64.rpm`
+- Flatpak: `flatpak install ./Baegun-<version>-linux.flatpak`. It uses the GNOME runtime from [Flathub](https://flathub.org/setup) and can read and write your home folder. It has no `epubcheck`.
+- AppImage: make the file executable and run it.
+
 ## Prerequisites
 
 - Rust toolchain (`cargo`, `rustc`)
