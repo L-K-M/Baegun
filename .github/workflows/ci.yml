@@ -25,7 +25,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Install dependencies
@@ -75,7 +75,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       # src-tauri embeds the built frontend via `generate_context!`, so the
@@ -108,7 +108,8 @@ jobs:
   # Ubuntu version too, so they run on older distributions.
   linux-bundles:
     name: Linux deb, rpm and AppImage
-    needs: [frontend, rust]
+    # Not on the Rust tests: they include macOS, whose runners can take hours.
+    needs: frontend
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -131,7 +132,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Install Rust toolchain

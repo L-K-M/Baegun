@@ -35,7 +35,7 @@ The [latest release](https://github.com/L-K-M/Baegun/releases/latest) has x86_64
 ## Prerequisites
 
 - Rust toolchain (`cargo`, `rustc`)
-- Node 20+
+- Node 22.17+
 - npm 10+
 - Optional: `epubcheck` if you want `--validate`
 

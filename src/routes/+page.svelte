@@ -20,10 +20,10 @@
     getSystem7WindowStyle
   } from '@lkmc/system7-ui';
 
-  import type { ConversionJob, ConvertProgressEvent, ConvertRequest, SystemColors } from '$lib/types';
-  import { TauriService } from '$lib/tauri';
-  import { notifications } from '$lib/util/notifications';
-  import { WindowManager } from '$lib/windowManager';
+  import type { ConversionJob, ConvertProgressEvent, ConvertRequest, SystemColors } from '#lib/types.ts';
+  import { TauriService } from '#lib/tauri.ts';
+  import { notifications } from '#lib/util/notifications.ts';
+  import { WindowManager } from '#lib/windowManager.ts';
 
   type SortColumn = 'file' | 'status' | 'output' | 'detail';
 
