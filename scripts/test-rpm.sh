@@ -20,11 +20,21 @@ shift
 CHECK='
 cat > /tmp/app.rpm
 # Without recommended packages: the hard dependencies have to suffice.
-if command -v dnf >/dev/null; then
-  dnf -y -q --setopt=install_weak_deps=False --setopt=tsflags= install /tmp/app.rpm
-else
-  zypper --non-interactive --quiet install --no-recommends --allow-unsigned-rpm /tmp/app.rpm
-fi >/tmp/install.log 2>&1 || { tail -n 40 /tmp/install.log >&2; exit 1; }
+install_app() {
+  if command -v dnf >/dev/null; then
+    dnf -y -q --setopt=install_weak_deps=False --setopt=tsflags= install /tmp/app.rpm
+  else
+    zypper --non-interactive --quiet install --no-recommends --allow-unsigned-rpm /tmp/app.rpm
+  fi
+}
+# Package mirrors time out now and then: try three times.
+for attempt in 1 2 3; do
+  if install_app >/tmp/install.log 2>&1; then break; fi
+  tail -n 40 /tmp/install.log >&2
+  ((attempt < 3)) || exit 1
+  echo "could not install the package (attempt $attempt)" >&2
+  sleep $((attempt * 15))
+done
 
 name=$(rpm -qp --qf "%{NAME}" /tmp/app.rpm)
 rpm -V "$name"
