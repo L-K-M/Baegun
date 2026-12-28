@@ -6,10 +6,14 @@ are produced by pushing a version tag. Everything works with **no secrets
 configured** — code signing and notarization are optional and only kick in when
 the relevant secrets are present.
 
+**Mac jobs.** GitHub has few Mac machines, so the Mac jobs run only for releases and
+when started by hand (`gh workflow run ci.yml --ref <branch>`). On pull requests and
+pushes to `main` they are skipped.
+
 ## Workflows
 | Workflow | Trigger | Purpose |
 | --- | --- | --- |
-| `.github/workflows/ci.yml` | PRs + pushes to `main` | Type-check and build the SvelteKit frontend, then run `cargo fmt`/`clippy`/`test` across the workspace. |
+| `.github/workflows/ci.yml` | PRs + pushes to `main` (without the Mac jobs), manual dispatch | Type-check and build the SvelteKit frontend, then run `cargo fmt`/`clippy`/`test` across the workspace. |
 | `.github/workflows/release.yml` | Pushing a `v*.*.*` tag | Build the Tauri desktop bundles for macOS, Linux, and Windows and attach them to a GitHub Release. |
 
 ## Continuous integration (`ci.yml`)
@@ -22,7 +26,8 @@ The CI workflow has two parallel jobs, then builds the Linux packages:
   `svelte-check` *and* `cargo test --workspace`), so the job calls `npx vite build`
   directly to keep this job to a pure frontend build — the Rust suite is covered by
   the `rust` job.
-- **Rust (fmt, clippy, test)** — runs on a Linux + macOS matrix: Linux covers
+- **Rust (fmt, clippy, test)** — runs on a Linux + macOS matrix, on macOS only
+  when started by hand: Linux covers
   the cross-platform workspace (after installing the Tauri Linux system
   dependencies, webview + GTK), while macOS covers the
   `#[cfg(target_os = "macos")]` accent color path (`objc2-app-kit`), which never

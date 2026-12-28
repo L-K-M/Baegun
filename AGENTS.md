@@ -292,6 +292,14 @@ If `epubcheck` is installed, test one end-to-end conversion with `--validate`.
   2. pin to an older known-good version,
   3. temporarily bypass with `npm install --min-release-age=0` for urgent fixes, then restore the policy.
 
+## Mac checks on GitHub
+
+GitHub has few Mac machines, so its Mac jobs run only for releases and when
+started by hand: `gh workflow run ci.yml --ref <branch>`. On pull requests
+they are skipped. After changing code that only a Mac can build, run the build
+and the tests on a Mac before merging, or start the job by hand and wait for
+it.
+
 <!-- shared-rules:start -->
 
 ## Working practices
