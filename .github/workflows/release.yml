@@ -223,7 +223,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           scripts/build-flatpak.sh bundles/*.deb
-          gh release upload "$GITHUB_REF_NAME" dist/*.flatpak
+          gh release upload "$GITHUB_REF_NAME" dist/*.flatpak --clobber
 
   # ---------------------------------------------------------------------------
   # Publish the release once every build job has finished successfully.
