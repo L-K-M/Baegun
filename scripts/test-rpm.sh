@@ -27,13 +27,17 @@ install_app() {
     zypper --non-interactive --quiet install --no-recommends --allow-unsigned-rpm /tmp/app.rpm
   fi
 }
-# Package mirrors time out now and then: try three times.
+# Package mirrors fail now and then: try three times. openSUSE hands out one
+# mirror per region, so after a failure its own server has to do.
 for attempt in 1 2 3; do
   if install_app >/tmp/install.log 2>&1; then break; fi
   tail -n 40 /tmp/install.log >&2
   ((attempt < 3)) || exit 1
   echo "could not install the package (attempt $attempt)" >&2
   sleep $((attempt * 15))
+  if [[ -d /etc/zypp/repos.d ]]; then
+    sed -i "s#//download\.opensuse\.org/#//downloadcontent.opensuse.org/#" /etc/zypp/repos.d/*.repo
+  fi
 done
 
 name=$(rpm -qp --qf "%{NAME}" /tmp/app.rpm)
