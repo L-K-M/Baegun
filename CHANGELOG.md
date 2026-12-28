@@ -2,5 +2,13 @@
 
 ## Unreleased
 
-- No changes recorded yet. Earlier history lives in the commit log and any
-  GitHub releases; future changes will be noted here.
+- CBZ comics become fixed-layout EPUB files on your computer, without an API
+  key.
+- A failed or cancelled conversion leaves an existing EPUB unchanged.
+- Batch summaries count only the current run.
+- Update links open only Baegun's own release pages.
+- Releases add a Flatpak to the Linux `.deb`, `.rpm` and AppImage.
+- The AppImage starts on distributions with a recent Mesa, such as Fedora 45. An
+  old Wayland library inside it left the window empty there.
+
+Earlier history lives in the commit log and any GitHub releases.

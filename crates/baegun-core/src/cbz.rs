@@ -484,7 +484,9 @@ fn inspect_png(bytes: &[u8]) -> std::result::Result<(u32, u32), String> {
     }
     let width = reader.info().width;
     let height = reader.info().height;
-    let decoded_bytes = reader.output_buffer_size();
+    let decoded_bytes = reader
+        .output_buffer_size()
+        .ok_or_else(|| "PNG decoded size overflows allocation limits".to_string())?;
     validate_image_limits(width, height, decoded_bytes)?;
     let mut decoded = vec![0_u8; decoded_bytes];
     reader

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata for software centers. scripts/build-flatpak.sh fills in
+     the version and the date and adds the file to the Flatpak. -->
+<component type="desktop-application">
+  <id>ch.lkmc.baegun</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Unlicense</project_license>
+  <name>Baegun</name>
+  <summary>Convert PDF and CBZ books to EPUB</summary>
+  <description>
+    <p>
+      Baegun turns PDF books into EPUB files with chapters, images and tables.
+      It reads the pages with Mistral's OCR service, which needs an API key.
+      CBZ comics become fixed-layout EPUB files on your computer, without a key.
+    </p>
+  </description>
+  <developer id="ch.lkmc">
+    <name>L-K-M</name>
+  </developer>
+  <!-- Tauri writes an empty Categories= line to the desktop file, and
+       AppStream compose rejects an application without a category. -->
+  <categories>
+    <category>Office</category>
+  </categories>
+  <url type="homepage">https://github.com/L-K-M/Baegun</url>
+  <url type="bugtracker">https://github.com/L-K-M/Baegun/issues</url>
+  <launchable type="desktop-id">ch.lkmc.baegun.desktop</launchable>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

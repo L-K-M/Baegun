@@ -184,11 +184,53 @@ jobs:
           args: ${{ matrix.args }}
 
   # ---------------------------------------------------------------------------
+  # The .rpm check, the AppImage's repack and the Flatpak, from the Linux
+  # bundles uploaded above.
+  # ---------------------------------------------------------------------------
+  linux-packages:
+    name: Linux rpm check and Flatpak
+    needs: build-desktop
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download the Linux bundles from the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release download "$GITHUB_REF_NAME" --pattern '*.deb' --pattern '*.rpm' --pattern '*.AppImage' --dir bundles
+
+      - name: Install the .rpm on Fedora and openSUSE
+        run: scripts/test-rpm.sh bundles/*.rpm
+
+      - name: Install Flatpak and AppImage tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder elfutils squashfs-tools
+          # Ubuntu 24.04 denies the unprivileged user namespaces bubblewrap
+          # (flatpak's sandbox helper) builds in.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Repack the AppImage without the system's libraries
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          scripts/appimage-system-libraries.sh bundles/*.AppImage
+          gh release upload "$GITHUB_REF_NAME" bundles/*.AppImage --clobber
+
+      - name: Build the Flatpak and attach it to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          scripts/build-flatpak.sh bundles/*.deb
+          gh release upload "$GITHUB_REF_NAME" dist/*.flatpak
+
+  # ---------------------------------------------------------------------------
   # Publish the release once every build job has finished successfully.
   # ---------------------------------------------------------------------------
   publish-release:
     name: Publish release
-    needs: [create-release, build-desktop]
+    needs: [create-release, build-desktop, linux-packages]
     runs-on: ubuntu-22.04
     steps:
       - name: Mark release as published
