@@ -35,8 +35,9 @@ The CI workflow has two parallel jobs, then builds the Linux packages:
   `.deb`, the `.rpm` and the AppImage, install the `.rpm` in clean Fedora and
   openSUSE containers (`scripts/test-rpm.sh`), take a library out of the
   AppImage that has to come from the system
-  (`scripts/appimage-system-libraries.sh`), and repack the `.deb` as a Flatpak
-  (`scripts/build-flatpak.sh`).
+  (`scripts/appimage-system-libraries.sh`), repack the `.deb` as a Flatpak
+  (`scripts/build-flatpak.sh`), and start it on a virtual screen
+  (`scripts/test-flatpak.sh`).
 
 Baegun is a Cargo workspace (`crates/baegun-core`, `crates/baegun-cli`,
 `src-tauri`), so the cargo steps use `--workspace` to cover every member.
