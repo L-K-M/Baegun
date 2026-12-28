@@ -108,7 +108,8 @@ jobs:
   # Ubuntu version too, so they run on older distributions.
   linux-bundles:
     name: Linux deb, rpm and AppImage
-    needs: [frontend, rust]
+    # Not on the Rust tests: they include macOS, whose runners can take hours.
+    needs: frontend
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
