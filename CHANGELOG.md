@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5.0 - 2026-12-28
 
 - CBZ comics become fixed-layout EPUB files on your computer, without an API
   key.
