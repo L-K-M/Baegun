@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { Button, CloseIcon } from '@lkmc/system7-ui';
-  import { checkForUpdate, skipVersion, openReleasePage, type UpdateInfo } from '$lib/updateChecker';
+  import { checkForUpdate, skipVersion, openReleasePage, type UpdateInfo } from '#lib/updateChecker.ts';
 
   // The update to surface, or null when up to date / dismissed.
   let update = $state<UpdateInfo | null>(null);
