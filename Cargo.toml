@@ -14,7 +14,7 @@ authors = ["Baegun contributors"]
 
 [workspace.dependencies]
 anyhow = "1.0"
-base64 = "0.22"
+base64 = "0.23"
 chrono = { version = "0.4", features = ["clock"] }
 crc32fast = "1.5"
 clap = { version = "4.5", features = ["derive"] }
