@@ -1,9 +1,27 @@
 use regex::Regex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
 const REF_PREFIX: &str = "BAEGUNFNREF";
 const ORPHAN_PREFIX: &str = "BAEGUNFNORPHAN";
 const TOKEN_SUFFIX: &str = "K";
+
+static SUP_REF_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\$\^\{([0-9]+)\}\$").expect("valid superscript footnote regex"));
+static MD_REF_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[\^([^\]]+)\]").expect("valid markdown footnote regex"));
+static MD_DEF_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s{0,3}\[\^([^\]]+)\]:\s*(.*)$").expect("valid definition regex")
+});
+static SUP_DEF_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*\$\^\{([0-9]+)\}\$\s+(.+)$").expect("valid superscript definition regex")
+});
+static TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?s)<p>\s*({ORPHAN_PREFIX}([0-9]+){TOKEN_SUFFIX})\s*</p>|({REF_PREFIX}|{ORPHAN_PREFIX})([0-9]+){TOKEN_SUFFIX}"
+    ))
+    .expect("valid footnote token regex")
+});
 
 #[derive(Debug, Clone)]
 struct Note {
@@ -44,18 +62,23 @@ impl FootnoteStore {
     }
 
     pub(crate) fn tokenize_references(&mut self, pages: &mut [String]) {
-        let sup_re = Regex::new(r"\$\^\{([0-9]+)\}\$").expect("valid superscript footnote regex");
-        let md_re = Regex::new(r"\[\^([^\]]+)\]").expect("valid markdown footnote regex");
-
         for (page_index, page) in pages.iter_mut().enumerate() {
+            let mut used_sup_on_page: HashSet<usize> = HashSet::new();
             let mut updated = String::with_capacity(page.len());
             let mut last = 0_usize;
-            for capture in sup_re.captures_iter(page) {
+            for capture in SUP_REF_RE.captures_iter(page) {
                 let whole = capture.get(0).expect("full superscript match");
                 let label = capture.get(1).expect("label").as_str();
-                let key = format!("sup:{label}");
                 updated.push_str(&page[last..whole.start()]);
-                if let Some(note_id) = self.lookup_note(&key, page_index) {
+                let exponent = is_exponent_position(&page[..whole.start()]);
+                let note_id = if exponent {
+                    None
+                } else {
+                    self.lookup_sup_note(label, page_index)
+                        .filter(|note_id| !used_sup_on_page.contains(note_id))
+                };
+                if let Some(note_id) = note_id {
+                    used_sup_on_page.insert(note_id);
                     self.referenced[note_id] = true;
                     updated.push_str(&format!("{REF_PREFIX}{note_id}{TOKEN_SUFFIX}"));
                 } else {
@@ -68,7 +91,7 @@ impl FootnoteStore {
 
             let mut updated = String::with_capacity(page.len());
             let mut last = 0_usize;
-            for capture in md_re.captures_iter(page) {
+            for capture in MD_REF_RE.captures_iter(page) {
                 let whole = capture.get(0).expect("full markdown footnote match");
                 let label = capture.get(1).expect("label").as_str();
                 let key = format!("md:{label}");
@@ -110,10 +133,7 @@ impl FootnoteStore {
     where
         F: FnMut(&str) -> String,
     {
-        let token_re = Regex::new(&format!(
-            r"(?s)<p>\s*({ORPHAN_PREFIX}([0-9]+){TOKEN_SUFFIX})\s*</p>|({REF_PREFIX}|{ORPHAN_PREFIX})([0-9]+){TOKEN_SUFFIX}"
-        ))
-        .expect("valid footnote token regex");
+        let token_re = &*TOKEN_RE;
 
         let mut chapter_notes: Vec<(usize, Option<String>)> = Vec::new();
         let mut first_ref_ids: HashMap<usize, String> = HashMap::new();
@@ -198,8 +218,7 @@ impl FootnoteStore {
     }
 
     fn extract_markdown_definitions(&mut self, page: &str, page_index: usize) -> String {
-        let definition_re =
-            Regex::new(r"^\s{0,3}\[\^([^\]]+)\]:\s*(.*)$").expect("valid definition regex");
+        let definition_re = &*MD_DEF_RE;
         let lines = page.lines().collect::<Vec<_>>();
         let mut cleaned = Vec::with_capacity(lines.len());
         let mut index = 0_usize;
@@ -269,8 +288,7 @@ impl FootnoteStore {
         page: &str,
         page_index: usize,
     ) -> String {
-        let definition_re = Regex::new(r"^\s*\$\^\{([0-9]+)\}\$\s+(.+)$")
-            .expect("valid superscript definition regex");
+        let definition_re = &*SUP_DEF_RE;
         let mut lines = page.lines().map(ToOwned::to_owned).collect::<Vec<_>>();
         let mut index = lines.len();
 
@@ -328,24 +346,120 @@ impl FootnoteStore {
 
     fn lookup_note(&self, key: &str, page_index: usize) -> Option<usize> {
         let candidates = self.by_key.get(key)?;
-        if candidates.is_empty() {
-            return None;
-        }
-        candidates
-            .iter()
-            .min_by_key(|(origin_page, note_id)| {
-                let distance = if *origin_page == page_index {
-                    0
-                } else {
-                    (origin_page.abs_diff(page_index)).max(1)
-                };
-                // Prefer the same page, then the nearest definition, preferring a
-                // slightly earlier page when distances tie.
-                let earlier_bias = if *origin_page <= page_index { 0 } else { 1 };
-                (distance, earlier_bias, *note_id)
-            })
-            .map(|(_, note_id)| *note_id)
+        nearest_candidate(candidates, page_index)
     }
+
+    fn lookup_sup_note(&self, label: &str, page_index: usize) -> Option<usize> {
+        let key = format!("sup:{label}");
+        let candidates = self.by_key.get(&key)?;
+        let nearby = candidates
+            .iter()
+            .copied()
+            .filter(|(origin_page, _)| origin_page.abs_diff(page_index) <= 1)
+            .collect::<Vec<_>>();
+        nearest_candidate(&nearby, page_index)
+    }
+}
+
+fn nearest_candidate(candidates: &[(usize, usize)], page_index: usize) -> Option<usize> {
+    if candidates.is_empty() {
+        return None;
+    }
+    candidates
+        .iter()
+        .min_by_key(|(origin_page, note_id)| {
+            let distance = if *origin_page == page_index {
+                0
+            } else {
+                (origin_page.abs_diff(page_index)).max(1)
+            };
+            // Prefer the same page, then the nearest definition, preferring a
+            // slightly earlier page when distances tie.
+            let earlier_bias = if *origin_page <= page_index { 0 } else { 1 };
+            (distance, earlier_bias, *note_id)
+        })
+        .map(|(_, note_id)| *note_id)
+}
+
+fn is_exponent_position(text_before: &str) -> bool {
+    let Some(last) = text_before.chars().last() else {
+        return false;
+    };
+    if last.is_ascii_digit() {
+        return true;
+    }
+
+    let trimmed = text_before.trim_end();
+    let mut word_start = trimmed.len();
+    for (index, ch) in trimmed.char_indices().rev() {
+        if ch.is_alphabetic() || matches!(ch, '°' | 'µ' | '℃' | '℉') {
+            word_start = index;
+        } else {
+            break;
+        }
+    }
+    if word_start == trimmed.len() {
+        return false;
+    }
+
+    let word = &trimmed[word_start..];
+    if word.chars().count() == 1 && word.chars().all(|ch| ch.is_alphabetic()) {
+        return true;
+    }
+
+    let lowered = word.to_lowercase();
+    if !is_unit_word(&lowered) {
+        return false;
+    }
+    let before = trimmed[..word_start].trim_end();
+    before.is_empty()
+        || before
+            .chars()
+            .last()
+            .is_some_and(|ch| ch.is_ascii_digit() || matches!(ch, ')' | ']'))
+}
+
+fn is_unit_word(word: &str) -> bool {
+    matches!(
+        word,
+        "m" | "cm"
+            | "mm"
+            | "km"
+            | "dm"
+            | "ft"
+            | "in"
+            | "s"
+            | "h"
+            | "kg"
+            | "g"
+            | "mg"
+            | "l"
+            | "ml"
+            | "cl"
+            | "dl"
+            | "lb"
+            | "oz"
+            | "yd"
+            | "mi"
+            | "min"
+            | "sec"
+            | "hr"
+            | "hz"
+            | "kpa"
+            | "mpa"
+            | "mph"
+            | "kph"
+            | "kwh"
+            | "v"
+            | "w"
+            | "a"
+            | "j"
+            | "pa"
+            | "°c"
+            | "°f"
+            | "℃"
+            | "℉"
+    )
 }
 
 fn escape_xml(input: &str) -> String {
@@ -435,6 +549,56 @@ mod tests {
         assert!(!first.contains("Second note."));
         assert!(second.contains("Second note."));
         assert!(!second.contains("First note."));
+    }
+
+    #[test]
+    fn exponents_are_not_linked_as_footnotes() {
+        let mut pages = vec![
+            "$^{2}$ In the yearbook of the town.".to_owned(),
+            "A garden of 20 m$^{2}$ needs little work. A field of 10$^{2}$ and towns.$^{2}$."
+                .to_owned(),
+        ];
+        let mut store = FootnoteStore::new();
+        store.extract_from_pages(&mut pages);
+        store.tokenize_references(&mut pages);
+
+        assert!(pages[1].contains("20 m$^{2}$"));
+        assert!(pages[1].contains("10$^{2}$"));
+        assert!(pages[1].contains("towns.BAEGUNFNREF0K"));
+
+        let resolved = store.resolve_chapter_html(render_plain(&pages[1]), 1, render_plain);
+        assert_eq!(resolved.matches("epub:type=\"noteref\"").count(), 1);
+        assert!(resolved.contains("In the yearbook of the town."));
+    }
+
+    #[test]
+    fn definition_more_than_one_page_away_is_not_linked() {
+        let mut pages = vec![
+            "$^{2}$ In the yearbook of the town.".to_owned(),
+            "A page in between.".to_owned(),
+            "Another page in between.".to_owned(),
+            "A field of towns.$^{2}$".to_owned(),
+        ];
+        let mut store = FootnoteStore::new();
+        store.extract_from_pages(&mut pages);
+        store.tokenize_references(&mut pages);
+
+        assert!(pages[3].contains("towns.$^{2}$"));
+        assert!(!pages[3].contains("BAEGUNFNREF"));
+    }
+
+    #[test]
+    fn second_same_page_reference_is_left_as_written() {
+        let mut pages = vec![
+            "The towns.$^{2}$ and villages.$^{2}$ are quiet.\n\n$^{2}$ In the yearbook of the town."
+                .to_owned(),
+        ];
+        let mut store = FootnoteStore::new();
+        store.extract_from_pages(&mut pages);
+        store.tokenize_references(&mut pages);
+
+        assert_eq!(pages[0].matches("BAEGUNFNREF").count(), 1);
+        assert!(pages[0].contains("villages.$^{2}$"));
     }
 
     #[test]
