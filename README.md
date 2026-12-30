@@ -86,6 +86,9 @@ Common options:
 | `--recursive` | Scan nested folders (`convert-batch` only). |
 | `--api-key TEXT` | Mistral API key for PDF OCR. Falls back to `MISTRAL_API_KEY`; not needed for CBZ. |
 | `--model TEXT` | PDF-only Mistral OCR model name. Default: `mistral-ocr-latest`. |
+| `--pages RANGE` | PDF-only 1-based page selection, for example `1-10` or `1,3,5-7`. The selection is included in the OCR cache key. |
+| `--preview` | PDF-only shortcut for `--pages 1-10`, useful for trying the first ten pages before paying for the whole book. |
+| `--estimate` | Print the estimated PDF page count and approximate OCR cost without converting or calling the service. Also works with `convert-batch`. |
 | `--table-format html\|markdown` | PDF-only extracted table format. Default: `html`. |
 | `--extract-header true\|false` | PDF-only OCR header extraction. Default: `true`. |
 | `--extract-footer true\|false` | PDF-only OCR footer extraction. Default: `true`. |
@@ -101,6 +104,16 @@ Common options:
 | `--fail-on-warn` | Treat epubcheck warnings as errors (exit code 6). |
 | `--quiet` | Suppress all non-error output. |
 | `--verbose` | Print extra diagnostic information during conversion. |
+
+Preflight example:
+
+```bash
+baegun convert --estimate book.pdf
+baegun convert --preview book.pdf -o preview.epub
+baegun convert book.pdf --pages 1-10,20 -o selected.epub
+```
+
+The estimate uses local page objects (or the largest page-tree `/Count`) and a fixed approximate rate of $1 per 1,000 pages; it never contacts the service. Page selections are 1-based and converted to the service's 0-based `pages` ranges. Selecting pages on a CBZ file is rejected because CBZ conversion is local and already free.
 
 Input type is selected from a case-insensitive `.pdf` or `.cbz` extension and validated against the file signature. `convert-batch` discovers both formats, preserves relative folder structure for recursive runs (for example `input/nested/a.cbz` -> `output/nested/a.epub`), and suffixes case-insensitive output-name collisions. A PDF only needs an API key on an OCR cache miss; CBZ never uses OCR or the cache.
 

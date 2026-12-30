@@ -145,6 +145,9 @@ Notable options:
 - `--recursive` (batch)
 - `--api-key` (fallback `MISTRAL_API_KEY`)
 - `--model` (default `mistral-ocr-latest`)
+- `--pages RANGE` (PDF-only 1-based page selection, e.g. `1-10` or `1,3,5-7`; included in cache key)
+- `--preview` (PDF-only `1-10` pages)
+- `--estimate` (local PDF page count and approximate OCR cost, no conversion)
 - `--table-format html|markdown`
 - `--extract-header true|false`
 - `--extract-footer true|false`

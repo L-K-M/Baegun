@@ -13,6 +13,8 @@ export interface ConvertRequest {
   output_path?: string | null;
   api_key?: string | null;
   model?: string;
+  pages?: string | null;
+  preview?: boolean;
   title?: string | null;
   author?: string | null;
   language?: string;

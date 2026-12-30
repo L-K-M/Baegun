@@ -1,5 +1,6 @@
 use crate::errors::{BaegunError, Result};
 use crate::models::{BookMetadata, ConvertConfig, MistralOcrResponse};
+use crate::pages::PageSelection;
 use reqwest::blocking::{multipart, Client};
 use reqwest::StatusCode;
 use serde::Deserialize;
@@ -170,7 +171,7 @@ fn perform_ocr_with_retries(
     file_id: &str,
 ) -> Result<MistralOcrResponse> {
     // Always request image payloads so the first page image can become the EPUB cover.
-    let request_payload = json!({
+    let mut request_payload = json!({
         "model": cfg.model,
         "document": {
             "type": "file",
@@ -181,6 +182,10 @@ fn perform_ocr_with_retries(
         "extract_footer": cfg.extract_footer,
         "include_image_base64": true,
     });
+    if let Some(spec) = cfg.pages.as_deref() {
+        let selection = PageSelection::parse(spec).map_err(BaegunError::bad_args)?;
+        request_payload["pages"] = json!(selection.service_request());
+    }
 
     let mut attempt = 0_u32;
     let max_attempts = 4_u32;

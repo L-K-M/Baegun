@@ -7,6 +7,7 @@ mod mistral;
 mod models;
 mod normalize;
 mod output;
+mod pages;
 mod validate;
 
 pub use errors::{BaegunError, ErrorKind, Result};
@@ -15,6 +16,7 @@ pub use models::{
     OcrImage, OcrPage, OcrTable, PageProgressionDirection, SourceFormat, TableFormat,
     ValidationResult,
 };
+pub use pages::{estimate_ocr_cost_usd, estimate_pdf_page_count, PageSelection};
 
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -95,7 +97,14 @@ where
 {
     match detect_source_format(&cfg.input_pdf)? {
         SourceFormat::Pdf => convert_pdf_impl(cfg, on_progress),
-        SourceFormat::Cbz => convert_cbz_impl(cfg, on_progress),
+        SourceFormat::Cbz => {
+            if cfg.pages.is_some() {
+                return Err(BaegunError::bad_args(
+                    "Page selection is only supported for PDF input; CBZ archives are converted locally page by page.",
+                ));
+            }
+            convert_cbz_impl(cfg, on_progress)
+        }
     }
 }
 
@@ -122,6 +131,9 @@ fn convert_pdf_impl<F>(cfg: &ConvertConfig, mut on_progress: F) -> Result<Conver
 where
     F: FnMut(&ConvertProgress),
 {
+    if let Some(spec) = cfg.pages.as_deref() {
+        PageSelection::parse(spec).map_err(BaegunError::bad_args)?;
+    }
     let total_steps = if cfg.validate { 6 } else { 5 };
 
     emit_progress(

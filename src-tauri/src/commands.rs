@@ -15,6 +15,8 @@ pub struct ConvertRequest {
     pub output_path: Option<String>,
     pub api_key: Option<String>,
     pub model: Option<String>,
+    pub pages: Option<String>,
+    pub preview: Option<bool>,
     pub title: Option<String>,
     pub author: Option<String>,
     pub language: Option<String>,
@@ -81,6 +83,21 @@ pub async fn convert_book(
         .map_err(|error| format!("Invalid table format: {error}"))?;
 
     let comic_mode = request.comic_mode.unwrap_or(false);
+    let pages = if request.preview.unwrap_or(false) {
+        if request
+            .pages
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        {
+            return Err(
+                "Preview and an explicit page selection cannot be combined. Use one of them."
+                    .to_string(),
+            );
+        }
+        Some(String::from("1-10"))
+    } else {
+        request.pages.filter(|value| !value.trim().is_empty())
+    };
 
     let cache_dir = match request.cache_dir.as_deref().map(str::trim) {
         Some(cache_dir) if !cache_dir.is_empty() => PathBuf::from(cache_dir),
@@ -99,6 +116,7 @@ pub async fn convert_book(
         model: request
             .model
             .unwrap_or_else(|| String::from("mistral-ocr-latest")),
+        pages,
         title: request.title,
         author: request.author,
         language: request.language.unwrap_or_else(|| String::from("en")),

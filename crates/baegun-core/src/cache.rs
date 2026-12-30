@@ -1,5 +1,6 @@
 use crate::errors::{BaegunError, Result};
 use crate::models::{BookMetadata, ConvertConfig, MistralOcrResponse};
+use crate::pages::PageSelection;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::PathBuf;
@@ -16,6 +17,13 @@ pub fn compute_cache_key(cfg: &ConvertConfig, pdf_bytes: &[u8]) -> String {
     // Comic mode is deliberately NOT part of the key: it only changes local
     // post-processing, never the OCR request, so toggling it must reuse the
     // cached payload instead of re-issuing a paid OCR call.
+    if let Some(pages) = &cfg.pages {
+        let canonical = PageSelection::parse(pages)
+            .map(|selection| selection.canonical())
+            .unwrap_or_else(|_| pages.trim().to_string());
+        hasher.update(b"\0pages:");
+        hasher.update(canonical.as_bytes());
+    }
     hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
     format!("{:x}", hasher.finalize())
 }
@@ -143,6 +151,21 @@ mod tests {
     }
 
     #[test]
+    fn page_selection_changes_cache_key_only_when_present() {
+        let cfg = config_with_cache(PathBuf::from(".cache"), false);
+        let base_key = compute_cache_key(&cfg, b"%PDF-1.4");
+
+        let mut ranged = cfg.clone();
+        ranged.pages = Some("1-10".to_string());
+        let ranged_key = compute_cache_key(&ranged, b"%PDF-1.4");
+        assert_ne!(base_key, ranged_key);
+
+        let mut equivalent = cfg.clone();
+        equivalent.pages = Some(" 1 - 5 , 6-10 ".to_string());
+        assert_eq!(ranged_key, compute_cache_key(&equivalent, b"%PDF-1.4"));
+    }
+
+    #[test]
     fn ocr_request_options_change_cache_key() {
         let cfg = config_with_cache(PathBuf::from(".cache"), false);
         let base_key = compute_cache_key(&cfg, b"%PDF-1.4");
@@ -164,6 +187,7 @@ mod tests {
             output_epub: PathBuf::from("out.epub"),
             api_key: None,
             model: "mistral-ocr-latest".to_string(),
+            pages: None,
             title: None,
             author: None,
             language: "en".to_string(),

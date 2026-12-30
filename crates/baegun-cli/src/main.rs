@@ -1,6 +1,7 @@
 use baegun_core::{
-    convert_to_epub, detect_source_format, BaegunError, ConvertConfig, ConvertSummary, ErrorKind,
-    SourceFormat, TableFormat,
+    convert_to_epub, detect_source_format, estimate_ocr_cost_usd, estimate_pdf_page_count,
+    BaegunError, ConvertConfig, ConvertSummary, ErrorKind, PageSelection, SourceFormat,
+    TableFormat,
 };
 use clap::{ArgAction, Args, Parser, Subcommand};
 use std::collections::HashSet;
@@ -57,6 +58,19 @@ struct CommonConvertArgs {
 
     #[arg(long, default_value = "mistral-ocr-latest")]
     model: String,
+
+    #[arg(
+        long,
+        value_name = "RANGE",
+        help = "PDF-only 1-based pages to OCR, e.g. 1-10 or 1,3,5-7"
+    )]
+    pages: Option<String>,
+
+    #[arg(long, action = ArgAction::SetTrue, help = "PDF-only: process only the first 10 pages")]
+    preview: bool,
+
+    #[arg(long, action = ArgAction::SetTrue, help = "Show estimated PDF page count and OCR cost without converting")]
+    estimate: bool,
 
     #[arg(long)]
     title: Option<String>,
@@ -146,6 +160,10 @@ fn run_convert(args: ConvertArgs) -> Result<(), BaegunError> {
         .table_format
         .parse::<TableFormat>()
         .map_err(BaegunError::bad_args)?;
+    let pages = resolve_page_selection(&args.options)?;
+    if args.options.estimate {
+        return estimate_input(&args.input, pages.as_deref());
+    }
 
     let delete_source = args.options.delete_source;
     let input_path = args.input.clone();
@@ -155,6 +173,7 @@ fn run_convert(args: ConvertArgs) -> Result<(), BaegunError> {
         &args.options,
         api_key,
         table_format,
+        pages,
     );
     run_single_conversion(&cfg)?;
 
@@ -198,6 +217,7 @@ fn run_convert_batch(args: ConvertBatchArgs) -> Result<(), BaegunError> {
         .table_format
         .parse::<TableFormat>()
         .map_err(BaegunError::bad_args)?;
+    let pages = resolve_page_selection(&args.options)?;
 
     let book_files = collect_book_files(&args.input_dir, args.recursive)?;
     if book_files.is_empty() {
@@ -205,6 +225,12 @@ fn run_convert_batch(args: ConvertBatchArgs) -> Result<(), BaegunError> {
             "No PDF or CBZ files found in '{}'.",
             args.input_dir.display()
         )));
+    }
+    if args.options.estimate {
+        for input in &book_files {
+            estimate_input(input, pages.as_deref())?;
+        }
+        return Ok(());
     }
 
     if !args.options.quiet {
@@ -245,6 +271,7 @@ fn run_convert_batch(args: ConvertBatchArgs) -> Result<(), BaegunError> {
             &args.options,
             api_key.clone(),
             table_format,
+            pages.clone(),
         );
 
         match run_single_conversion(&cfg) {
@@ -317,12 +344,14 @@ fn build_config(
     options: &CommonConvertArgs,
     api_key: Option<String>,
     table_format: TableFormat,
+    pages: Option<String>,
 ) -> ConvertConfig {
     ConvertConfig {
         input_pdf,
         output_epub,
         api_key,
         model: options.model.clone(),
+        pages,
         title: options.title.clone(),
         author: options.author.clone(),
         language: options.language.clone(),
@@ -341,6 +370,81 @@ fn build_config(
         debug_dir: options.debug_dir.clone(),
         quiet: options.quiet,
         verbose: options.verbose,
+    }
+}
+
+fn resolve_page_selection(options: &CommonConvertArgs) -> Result<Option<String>, BaegunError> {
+    resolve_pages(options.preview, options.pages.as_deref())
+}
+
+fn resolve_pages(preview: bool, pages: Option<&str>) -> Result<Option<String>, BaegunError> {
+    if preview {
+        if pages.is_some_and(|value| !value.trim().is_empty()) {
+            return Err(BaegunError::bad_args(
+                "--preview selects the first 10 pages and cannot be combined with --pages. Use one of them.",
+            ));
+        }
+        return Ok(Some(String::from("1-10")));
+    }
+    match pages {
+        Some(spec) => PageSelection::parse(spec)
+            .map(|selection| Some(selection.canonical()))
+            .map_err(BaegunError::bad_args),
+        None => Ok(None),
+    }
+}
+
+fn estimate_input(input: &Path, pages: Option<&str>) -> Result<(), BaegunError> {
+    let format = detect_source_format(input)?;
+    match format {
+        SourceFormat::Cbz => {
+            println!(
+                "{}: CBZ archives are converted locally; no OCR cost.",
+                input.display()
+            );
+            Ok(())
+        }
+        SourceFormat::Pdf => {
+            let pdf_bytes = fs::read(input).map_err(|error| {
+                BaegunError::internal(format!(
+                    "Failed reading input PDF '{}': {error}",
+                    input.display()
+                ))
+            })?;
+            let page_count = estimate_pdf_page_count(&pdf_bytes);
+            let selection = pages
+                .map(PageSelection::parse)
+                .transpose()
+                .map_err(BaegunError::bad_args)?;
+
+            println!("Input: {}", input.display());
+            match page_count {
+                Some(total) => println!("Estimated pages: {total}"),
+                None => println!("Estimated pages: unknown (could not read the PDF page tree)"),
+            }
+            let pages_to_ocr = match (page_count, &selection) {
+                (Some(total), Some(selection)) => Some(selection.intersect_count(total)),
+                (Some(total), None) => Some(total),
+                (None, Some(selection)) => Some(selection.selected_page_count()),
+                (None, None) => None,
+            };
+            if let Some(selected) = selection.as_ref() {
+                println!("Selected pages: {}", selected.canonical());
+            }
+            if let Some(count) = pages_to_ocr {
+                println!("Pages to OCR: {count}");
+                println!(
+                    "Estimated OCR cost: about ${:.3} at $1.00 per 1,000 pages (check current pricing)",
+                    estimate_ocr_cost_usd(count)
+                );
+            } else {
+                println!(
+                    "Estimated OCR cost: unknown without a page count; use --pages 1-10 to try a small selection."
+                );
+            }
+            println!("Tip: use --pages 1-10 (or --preview) to try the first 10 pages first.");
+            Ok(())
+        }
     }
 }
 
@@ -495,7 +599,10 @@ fn build_batch_failure_error(successes: usize, failures: &[(PathBuf, BaegunError
 
 #[cfg(test)]
 mod tests {
-    use super::{derive_batch_output_path, is_book_file, unique_batch_output_path, Cli, Commands};
+    use super::{
+        derive_batch_output_path, is_book_file, resolve_pages, unique_batch_output_path, Cli,
+        Commands,
+    };
     use clap::Parser;
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
@@ -534,6 +641,36 @@ mod tests {
         assert!(args.options.include_images);
         assert!(args.options.extract_header);
         assert!(args.options.extract_footer);
+    }
+
+    #[test]
+    fn preview_and_page_selection_are_normalized_or_rejected() {
+        assert_eq!(resolve_pages(true, None).unwrap(), Some("1-10".to_string()));
+        assert_eq!(
+            resolve_pages(false, Some(" 3, 1-2 ")).unwrap(),
+            Some("1-3".to_string())
+        );
+        assert!(resolve_pages(true, Some("1-5")).is_err());
+        assert!(resolve_pages(false, Some("0-5")).is_err());
+    }
+
+    #[test]
+    fn cli_accepts_page_range_preview_and_estimate() {
+        let cli = Cli::try_parse_from([
+            "baegun",
+            "convert",
+            "in.pdf",
+            "--pages",
+            "2-4",
+            "--estimate",
+        ])
+        .expect("documented page options should parse");
+        let Commands::Convert(args) = cli.command else {
+            panic!("expected convert subcommand");
+        };
+        assert_eq!(args.options.pages.as_deref(), Some("2-4"));
+        assert!(args.options.estimate);
+        assert!(!args.options.preview);
     }
 
     #[test]
