@@ -501,3 +501,37 @@ fn plan_marks_missing_api_key_without_failing_the_plan() {
     assert!(text.contains("needs API key"), "{text}");
     assert!(text.contains("1 uncached PDF(s) need an API key"), "{text}");
 }
+
+#[test]
+fn disabled_cache_counts_every_page_in_json_plan() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    fs::create_dir(root.join("shelf")).unwrap();
+    fs::write(
+        root.join("shelf/book.pdf"),
+        b"%PDF-1.4\n<< /Type /Pages /Count 2 >>\n<< /Type /Page >>\n<< /Type /Page >>\n",
+    )
+    .unwrap();
+    let output = run_in(
+        root,
+        &[
+            "convert-batch",
+            "shelf",
+            "-o",
+            "out",
+            "--no-cache",
+            "--dry-run",
+            "--json",
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let rows: Vec<Value> = stdout(&output)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        assert_eq!(row["estimated_ocr_pages"], 2, "{row}");
+    }
+    assert!(!root.join("out").exists());
+}

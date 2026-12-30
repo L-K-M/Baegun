@@ -30,7 +30,7 @@ impl PlannedBook {
         let Some(ocr) = self.ocr else {
             return 0;
         };
-        if ocr.cache_hit || ocr.cache_disabled {
+        if ocr.cache_hit {
             return 0;
         }
         ocr.estimated_pages.unwrap_or(0)
@@ -50,7 +50,7 @@ impl PlannedBook {
             report.estimated_pages = ocr.estimated_pages;
             report.cached_pages = ocr.cached_pages;
             if self.action == PlanAction::Convert {
-                let ocr_pages = if ocr.cache_hit || ocr.cache_disabled {
+                let ocr_pages = if ocr.cache_hit {
                     0
                 } else {
                     ocr.estimated_pages.unwrap_or(0)
