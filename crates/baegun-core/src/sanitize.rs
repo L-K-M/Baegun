@@ -1038,6 +1038,7 @@ impl Serializer<'_> {
         let mut style_align: Option<&'static str> = None;
         let mut role: Option<String> = None;
         let mut aria_label: Option<String> = None;
+        let mut title_attr: Option<String> = None;
         let mut numeric_attrs: Vec<(&'static str, String)> = Vec::new();
 
         for attr in attrs {
@@ -1094,6 +1095,16 @@ impl Serializer<'_> {
                         .collect::<String>();
                     if !cleaned.trim().is_empty() {
                         aria_label = Some(cleaned);
+                    }
+                }
+                "title" => {
+                    let cleaned = value
+                        .chars()
+                        .filter(|ch| is_valid_xml_char(*ch))
+                        .take(1_000)
+                        .collect::<String>();
+                    if !cleaned.trim().is_empty() {
+                        title_attr = Some(cleaned);
                     }
                 }
                 "colspan" | "rowspan" if matches!(tag, "td" | "th") => {
@@ -1181,6 +1192,9 @@ impl Serializer<'_> {
         }
         if let Some(aria_label) = aria_label {
             rendered.push(("aria-label", aria_label));
+        }
+        if let Some(title_attr) = title_attr {
+            rendered.push(("title", title_attr));
         }
         if let Some(alignment) = style_align.or(align_attr) {
             rendered.push(("style", format!("text-align: {alignment}")));
@@ -1690,6 +1704,18 @@ mod tests {
         assert!(rendered.contains("role=\"doc-footnote\""));
         assert!(rendered.contains("aria-label=\"Good\""));
         assert!(!rendered.contains("role=\"button\""));
+    }
+
+    #[test]
+    fn pagebreak_marker_keeps_id_type_and_title() {
+        let rendered = sanitize(
+            "<p><span epub:type=\"pagebreak\" id=\"page-001\" title=\"iv\"></span>Text</p>",
+        );
+        assert!(rendered.contains("id=\"page-001\""));
+        assert!(rendered.contains("epub:type=\"pagebreak\""));
+        assert!(rendered.contains("title=\"iv\""));
+        assert!(rendered.contains("Text"));
+        assert_well_formed_xml(&rendered);
     }
 
     #[test]
