@@ -12,6 +12,7 @@ type Handle = usize;
 const MAX_DEPTH: usize = 128;
 const MAX_COLSPAN: u32 = 1_000;
 const MAX_HEADING_TITLE_CHARS: usize = 200;
+const MATHML_NAMESPACE: &str = "http://www.w3.org/1998/Math/MathML";
 
 #[derive(Debug, Clone)]
 struct SinkName {
@@ -615,6 +616,52 @@ fn is_html_namespace(ns: &Namespace) -> bool {
     ns.as_ref() == "http://www.w3.org/1999/xhtml"
 }
 
+fn is_mathml_namespace(ns: &Namespace) -> bool {
+    ns.as_ref() == MATHML_NAMESPACE
+}
+
+fn is_allowed_math_element(tag: &str) -> bool {
+    matches!(
+        tag,
+        "math"
+            | "mrow"
+            | "mi"
+            | "mn"
+            | "mo"
+            | "mtext"
+            | "mspace"
+            | "mfrac"
+            | "msqrt"
+            | "mroot"
+            | "msub"
+            | "msup"
+            | "msubsup"
+            | "munder"
+            | "mover"
+            | "munderover"
+            | "mtable"
+            | "mtr"
+            | "mtd"
+            | "mstyle"
+    )
+}
+
+fn allowed_math_attribute(key: &str) -> Option<&'static str> {
+    match key {
+        "display" => Some("display"),
+        "alttext" => Some("alttext"),
+        "mathvariant" => Some("mathvariant"),
+        "width" => Some("width"),
+        "stretchy" => Some("stretchy"),
+        "fence" => Some("fence"),
+        "separator" => Some("separator"),
+        "accent" => Some("accent"),
+        "displaystyle" => Some("displaystyle"),
+        "scriptlevel" => Some("scriptlevel"),
+        _ => None,
+    }
+}
+
 fn is_dropped_with_subtree(tag: &str) -> bool {
     matches!(
         tag,
@@ -873,6 +920,13 @@ impl Serializer<'_> {
                 self.output.push_str(&escape_xml_text(&text));
             }
             NodeKind::Element { name, attrs, .. } => {
+                if is_mathml_namespace(&name.ns) {
+                    let tag = name.local.as_ref();
+                    if is_allowed_math_element(tag) {
+                        self.render_math_element(handle, tag, &attrs, depth);
+                    }
+                    return;
+                }
                 if !is_html_namespace(&name.ns) {
                     return;
                 }
@@ -907,6 +961,49 @@ impl Serializer<'_> {
         }
     }
 
+    fn render_math_element(
+        &mut self,
+        handle: Handle,
+        tag: &str,
+        attrs: &[Attribute],
+        depth: usize,
+    ) {
+        let mut rendered: Vec<(&str, String)> = Vec::new();
+        if tag == "math" {
+            rendered.push(("xmlns", MATHML_NAMESPACE.to_string()));
+        }
+        for attr in attrs {
+            let key = attr.name.local.as_ref();
+            if let Some(name) = allowed_math_attribute(key) {
+                let value = attr.value.to_string();
+                let value = if name == "alttext" {
+                    value.chars().take(1_000).collect()
+                } else {
+                    value
+                };
+                rendered.push((name, value));
+            }
+        }
+        self.output.push('<');
+        self.output.push_str(tag);
+        for (name, value) in rendered {
+            self.output.push(' ');
+            self.output.push_str(name);
+            self.output.push_str("=\"");
+            self.output.push_str(&escape_xml_attribute(&value));
+            self.output.push('"');
+        }
+        if tag == "mspace" {
+            self.output.push_str(" />");
+            return;
+        }
+        self.output.push('>');
+        self.render_children(handle, depth + 1);
+        self.output.push_str("</");
+        self.output.push_str(tag);
+        self.output.push('>');
+    }
+
     fn render_input(&mut self, attrs: &[Attribute]) {
         let is_checkbox = attrs.iter().any(|attr| {
             attr.name.local.as_ref().eq_ignore_ascii_case("type")
@@ -939,6 +1036,8 @@ impl Serializer<'_> {
         let mut epub_type: Option<String> = None;
         let mut align_attr: Option<&'static str> = None;
         let mut style_align: Option<&'static str> = None;
+        let mut role: Option<String> = None;
+        let mut aria_label: Option<String> = None;
         let mut numeric_attrs: Vec<(&'static str, String)> = Vec::new();
 
         for attr in attrs {
@@ -977,6 +1076,25 @@ impl Serializer<'_> {
                 }
                 "epub:type" => {
                     epub_type = sanitize_epub_type(value);
+                }
+                "role" => {
+                    let lowered = value.to_ascii_lowercase();
+                    if matches!(
+                        lowered.as_str(),
+                        "doc-noteref" | "doc-footnote" | "doc-backlink"
+                    ) {
+                        role = Some(lowered);
+                    }
+                }
+                "aria-label" => {
+                    let cleaned = value
+                        .chars()
+                        .filter(|ch| is_valid_xml_char(*ch))
+                        .take(1_000)
+                        .collect::<String>();
+                    if !cleaned.trim().is_empty() {
+                        aria_label = Some(cleaned);
+                    }
                 }
                 "colspan" | "rowspan" if matches!(tag, "td" | "th") => {
                     if let Some(bounded) = bounded_positive(value) {
@@ -1057,6 +1175,12 @@ impl Serializer<'_> {
         }
         if let Some(epub_type) = epub_type {
             rendered.push(("epub:type", epub_type));
+        }
+        if let Some(role) = role {
+            rendered.push(("role", role));
+        }
+        if let Some(aria_label) = aria_label {
+            rendered.push(("aria-label", aria_label));
         }
         if let Some(alignment) = style_align.or(align_attr) {
             rendered.push(("style", format!("text-align: {alignment}")));
@@ -1205,7 +1329,15 @@ fn sanitize_id(value: &str) -> Option<String> {
 fn is_allowed_class(token: &str) -> bool {
     matches!(
         token,
-        "callout" | "footnote-definition" | "footnote-reference" | "footnote-definition-label"
+        "callout"
+            | "footnote"
+            | "footnote-ref"
+            | "footnote-back"
+            | "footnote-definition"
+            | "footnote-reference"
+            | "footnote-definition-label"
+            | "figure"
+            | "table"
     ) || token.strip_prefix("language-").is_some_and(|language| {
         !language.is_empty()
             && language.len() <= 24
@@ -1382,7 +1514,8 @@ mod tests {
         assert!(!rendered.contains("<form"));
         assert!(!rendered.contains("<input"));
         assert!(!rendered.contains("<svg"));
-        assert!(!rendered.contains("<math"));
+        assert!(rendered
+            .contains("<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mi>x</mi></math>"));
         assert!(rendered.contains("<a href=\"https://example.org/ok\">ok</a>"));
         assert!(rendered.contains("text <b>bold</b>"));
         assert_well_formed_xml(&rendered);
@@ -1503,6 +1636,60 @@ mod tests {
         let rendered = sanitize(&html);
         assert!(rendered.contains("Text inside two hundred open boxes."));
         assert_well_formed_xml(&rendered);
+    }
+
+    #[test]
+    fn formula_note_and_figure_survive_unchanged() {
+        let formula = concat!(
+            "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\" alttext=\"x squared\">",
+            "<mrow><mi mathvariant=\"italic\">x</mi><mo>=</mo>",
+            "<msup><mi>y</mi><mn>2</mn></msup>",
+            "<mspace width=\"0.5em\" /></mrow></math>"
+        );
+        let note = concat!(
+            "<aside id=\"fn1\" class=\"footnote\" epub:type=\"footnote\" role=\"doc-footnote\" aria-label=\"Note 1\">",
+            "<p>Text with a note <a href=\"#fnref1\" id=\"fnref1\" class=\"footnote-ref\" epub:type=\"noteref\" role=\"doc-noteref\" aria-label=\"Reference 1\">1</a>",
+            " and <a href=\"#fn1\" class=\"footnote-back\" epub:type=\"backlink\" role=\"doc-backlink\" aria-label=\"Back to text\">↩</a></p></aside>"
+        );
+        let figure = "<figure class=\"figure\"><figcaption>Caption text</figcaption></figure>";
+        let rendered = sanitize(&format!("{formula}{note}{figure}"));
+        assert_eq!(rendered, format!("{formula}{note}{figure}"));
+        assert_well_formed_xml(&rendered);
+        let table_figure =
+            sanitize("<figure class=\"table\"><figcaption>Table</figcaption></figure>");
+        assert_eq!(
+            table_figure,
+            "<figure class=\"table\"><figcaption>Table</figcaption></figure>"
+        );
+    }
+
+    #[test]
+    fn mathml_drops_links_events_and_annotation_xml() {
+        let rendered = sanitize(concat!(
+            "<math><annotation-xml encoding=\"text/html\"><script>alert(1)</script></annotation-xml>",
+            "<mi onclick=\"alert(2)\" href=\"javascript:alert(3)\">x</mi>",
+            "<a href=\"https://example.org\">link</a></math>"
+        ));
+        assert!(!rendered.contains("annotation-xml"));
+        assert!(!rendered.contains("script"));
+        assert!(!rendered.contains("onclick"));
+        assert!(!rendered.contains("javascript:"));
+        assert!(!rendered.contains("<a "));
+        assert!(!rendered.contains("link"));
+        assert!(rendered
+            .contains("<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mi>x</mi></math>"));
+        assert_well_formed_xml(&rendered);
+    }
+
+    #[test]
+    fn only_doc_note_roles_are_kept() {
+        let rendered = sanitize(concat!(
+            "<aside role=\"doc-footnote\" aria-label=\"Good\">ok</aside>",
+            "<span role=\"button\" aria-label=\"Bad\">text</span>"
+        ));
+        assert!(rendered.contains("role=\"doc-footnote\""));
+        assert!(rendered.contains("aria-label=\"Good\""));
+        assert!(!rendered.contains("role=\"button\""));
     }
 
     #[test]
