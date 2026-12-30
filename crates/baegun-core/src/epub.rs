@@ -109,7 +109,7 @@ fn build_nav_xhtml(book: &RenderedBook) -> String {
         items.push_str(&format!(
             "      <li><a href=\"text/{}\">{}</a></li>\n",
             chapter.file_name,
-            xml_escape(&chapter.title)
+            crate::sanitize::xml_escape(&chapter.title)
         ));
     }
 
@@ -124,16 +124,16 @@ fn build_nav_xhtml(book: &RenderedBook) -> String {
 
     format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"{}\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <title>Contents</title>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"styles/book.css\" />\n  </head>\n  <body>\n    <nav epub:type=\"toc\" id=\"toc\">\n      <h1>Contents</h1>\n      <ol>\n{}      </ol>\n    </nav>\n{}  </body>\n</html>\n",
-        xml_escape(&book.language),
+        crate::sanitize::xml_escape(&book.language),
         items,
         page_list,
     )
 }
 
 fn build_cover_xhtml(book: &RenderedBook, cover_image: &str) -> String {
-    let escaped_title = xml_escape(&book.title);
-    let escaped_lang = xml_escape(&book.language);
-    let escaped_src = xml_escape(&format!("../images/{cover_image}"));
+    let escaped_title = crate::sanitize::xml_escape(&book.title);
+    let escaped_lang = crate::sanitize::xml_escape(&book.language);
+    let escaped_src = crate::sanitize::xml_escape(&format!("../images/{cover_image}"));
 
     format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"{escaped_lang}\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <title>{escaped_title}</title>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"../styles/book.css\" />\n  </head>\n  <body class=\"cover-page\">\n    <section class=\"cover-frame\">\n      <img src=\"{escaped_src}\" alt=\"{escaped_title}\" />\n    </section>\n  </body>\n</html>\n"
@@ -179,7 +179,12 @@ fn build_content_opf(book: &RenderedBook) -> String {
     let author_meta = book
         .author
         .as_ref()
-        .map(|author| format!("    <dc:creator>{}</dc:creator>\n", xml_escape(author)))
+        .map(|author| {
+            format!(
+                "    <dc:creator>{}</dc:creator>\n",
+                crate::sanitize::xml_escape(author)
+            )
+        })
         .unwrap_or_default();
     let publisher_meta = book
         .publisher
@@ -187,7 +192,7 @@ fn build_content_opf(book: &RenderedBook) -> String {
         .map(|publisher| {
             format!(
                 "    <dc:publisher>{}</dc:publisher>\n",
-                xml_escape(publisher)
+                crate::sanitize::xml_escape(publisher)
             )
         })
         .unwrap_or_default();
@@ -197,14 +202,19 @@ fn build_content_opf(book: &RenderedBook) -> String {
         .map(|description| {
             format!(
                 "    <dc:description>{}</dc:description>\n",
-                xml_escape(description)
+                crate::sanitize::xml_escape(description)
             )
         })
         .unwrap_or_default();
     let subject_meta = book
         .subjects
         .iter()
-        .map(|subject| format!("    <dc:subject>{}</dc:subject>\n", xml_escape(subject)))
+        .map(|subject| {
+            format!(
+                "    <dc:subject>{}</dc:subject>\n",
+                crate::sanitize::xml_escape(subject)
+            )
+        })
         .collect::<String>();
 
     // EPUB 3 requires exactly one `dcterms:modified` last-modified property in the
@@ -237,10 +247,10 @@ fn build_content_opf(book: &RenderedBook) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<package xmlns=\"http://www.idpf.org/2007/opf\" unique-identifier=\"bookid\" version=\"3.0\"{}>\n  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n    <dc:identifier id=\"bookid\">urn:sha256:{}</dc:identifier>\n    <dc:title>{}</dc:title>\n{}    <dc:language>{}</dc:language>\n{}{}{}{}{}  </metadata>\n  <manifest>\n{}  </manifest>\n  <spine{}>\n{}  </spine>\n</package>\n",
         package_prefix,
-        xml_escape(&book.source_hash),
-        xml_escape(&book.title),
+        crate::sanitize::xml_escape(&book.source_hash),
+        crate::sanitize::xml_escape(&book.title),
         author_meta,
-        xml_escape(&book.language),
+        crate::sanitize::xml_escape(&book.language),
         publisher_meta,
         description_meta,
         subject_meta,
@@ -340,15 +350,6 @@ aside.callout {
   margin: 0.9rem 0;
 }
 "#
-}
-
-fn xml_escape(input: &str) -> String {
-    input
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
 }
 
 fn zip_error(path: &str) -> impl Fn(zip::result::ZipError) -> BaegunError + '_ {

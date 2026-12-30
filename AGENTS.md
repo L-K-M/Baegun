@@ -70,7 +70,7 @@ PDF
  -> Mistral OCR (files upload + OCR endpoint)
  -> normalization (headers/footers, placeholders, images, tables)
  -> chapter segmentation (H1 boundaries)
- -> markdown -> HTML -> XHTML
+ -> markdown -> sanitized HTML -> XHTML
  -> EPUB 3 zip packaging in destination-directory temporary file
  -> optional epubcheck validation of temporary EPUB
  -> atomic destination publication
@@ -223,7 +223,7 @@ Request fields used:
 - `include_image_base64`
 
 OCR payloads are expected to include `pages[]` with markdown + optional images/tables.
-Image payloads can arrive as raw base64 or `data:*;base64,...` data URIs and should be decoded in either shape.
+Image payloads can arrive as raw base64 or `data:*;base64,...` data URIs and should be decoded in either shape. Payloads that do not decode as valid JPEG/PNG images are skipped, repeated image identifiers are scoped to their OCR page, and OCR-supplied HTML is sanitized before EPUB packaging.
 OCR image payloads are requested for all conversions so the first page image can be used as the EPUB cover, even when body image embedding is disabled.
 When title/author/description/subjects are missing, cached OCR text can be sent to Mistral chat completions for best-effort EPUB metadata generation. Explicit config values take precedence, and cover/title-page OCR is preferred for title and author.
 

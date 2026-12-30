@@ -13,6 +13,7 @@ license = "Unlicense"
 authors = ["Baegun contributors"]
 
 [workspace.dependencies]
+ammonia = "=3.3.6"
 anyhow = "1.0"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["clock"] }

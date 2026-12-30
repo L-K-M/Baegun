@@ -28,6 +28,7 @@ pub fn normalize_to_rendered_book(
     let language = metadata
         .language
         .clone()
+        .filter(|value| crate::sanitize::is_valid_language_tag(value))
         .unwrap_or_else(|| cfg.language.clone());
 
     let mut page_markdown = Vec::new();
@@ -38,7 +39,10 @@ pub fn normalize_to_rendered_book(
         markdown = replace_table_placeholders(markdown, page, cfg.table_format);
 
         if cfg.include_images {
-            markdown = replace_image_placeholders(markdown, &extracted_images.image_map);
+            markdown =
+                replace_image_placeholders(markdown, page.index, &extracted_images.image_map);
+            markdown =
+                strip_nonlocal_markdown_images(markdown, page.index, &extracted_images.image_map);
         } else {
             markdown = strip_markdown_images(markdown);
         }
@@ -58,6 +62,8 @@ pub fn normalize_to_rendered_book(
         ));
     }
 
+    let valid_image_targets: HashSet<String> =
+        extracted_images.image_map.values().cloned().collect();
     let mut slug_counts: HashMap<String, usize> = HashMap::new();
     let mut chapters = Vec::with_capacity(chapter_drafts.len());
 
@@ -72,7 +78,7 @@ pub fn normalize_to_rendered_book(
         };
 
         let file_name = format!("chapter-{:03}-{unique_slug}.xhtml", index + 1);
-        let html_fragment = render_markdown_to_html(&markdown);
+        let html_fragment = render_markdown_to_html(&markdown, &valid_image_targets);
         let xhtml = wrap_xhtml_document(&title, &language, &html_fragment);
 
         chapters.push(RenderedChapter {
@@ -118,6 +124,7 @@ fn normalize_comic_to_rendered_book(
     let language = metadata
         .language
         .clone()
+        .filter(|value| crate::sanitize::is_valid_language_tag(value))
         .unwrap_or_else(|| cfg.language.clone());
 
     if extracted_images.images.is_empty() {
@@ -176,7 +183,7 @@ fn normalize_comic_to_rendered_book(
 
 struct ExtractedImages {
     images: Vec<ImageAsset>,
-    image_map: HashMap<String, String>,
+    image_map: HashMap<(usize, String), String>,
     cover_image: Option<String>,
 }
 
@@ -186,45 +193,48 @@ fn extract_images(pages: &[OcrPage], include_images: bool) -> Result<ExtractedIm
     let mut images = Vec::new();
     let mut image_map = HashMap::new();
     let mut cover_image = None;
-    let mut seen_placeholders = HashSet::new();
     let mut used_filenames = HashSet::new();
 
     for page in pages {
         for (index, image) in page.images.iter().enumerate() {
-            if seen_placeholders.contains(&image.id) {
-                continue;
-            }
-
             let Some(encoded) = image.image_base64.as_deref() else {
                 continue;
             };
 
-            let is_cover_candidate = cover_image.is_none() && Some(page.index) == first_page_index;
-            if !include_images && !is_cover_candidate {
+            let is_first_page = Some(page.index) == first_page_index;
+            if !include_images && (!is_first_page || cover_image.is_some()) {
                 continue;
             }
 
-            let bytes = decode_ocr_image_base64(encoded).map_err(|error| {
-                BaegunError::ocr_schema(format!(
-                    "Failed decoding OCR image '{}' as base64: {error}",
-                    image.id
-                ))
-            })?;
+            let Ok(bytes) = decode_ocr_image_base64(encoded) else {
+                continue;
+            };
+            let Ok((media_type, extension, _, _)) = crate::cbz::inspect_image(&bytes) else {
+                continue;
+            };
 
-            let file_name = unique_asset_name(&image.id, page.index, index, &mut used_filenames);
-            let media_type = media_type_from_filename(&file_name).to_owned();
+            let file_extension = matching_image_extension(&image.id, media_type, extension);
+            let file_name = unique_asset_name(
+                &image.id,
+                page.index,
+                index,
+                &file_extension,
+                &mut used_filenames,
+            );
 
             if include_images {
-                image_map.insert(image.id.clone(), format!("../images/{file_name}"));
+                image_map.insert(
+                    (page.index, image.id.clone()),
+                    format!("../images/{file_name}"),
+                );
             }
-            if is_cover_candidate {
+            if cover_image.is_none() && is_first_page {
                 cover_image = Some(file_name.clone());
             }
-            seen_placeholders.insert(image.id.clone());
 
             images.push(ImageAsset {
                 file_name,
-                media_type,
+                media_type: media_type.to_owned(),
                 bytes,
             });
         }
@@ -388,11 +398,45 @@ fn replace_table_reference(markdown: String, table_id: &str, content: &str) -> S
     updated
 }
 
-fn replace_image_placeholders(mut markdown: String, image_map: &HashMap<String, String>) -> String {
-    for (placeholder, relative_path) in image_map {
+fn replace_image_placeholders(
+    mut markdown: String,
+    page_index: usize,
+    image_map: &HashMap<(usize, String), String>,
+) -> String {
+    for ((image_page, placeholder), relative_path) in image_map {
+        if *image_page != page_index {
+            continue;
+        }
         markdown = markdown.replace(&format!("]({placeholder})"), &format!("]({relative_path})"));
     }
     markdown
+}
+
+fn strip_nonlocal_markdown_images(
+    markdown: String,
+    page_index: usize,
+    image_map: &HashMap<(usize, String), String>,
+) -> String {
+    let Ok(regex) = Regex::new(r"!\[[^\]]*\]\(([^\s\)]+)(?:\s+[^)]*)?\)") else {
+        return markdown;
+    };
+
+    regex
+        .replace_all(&markdown, |caps: &regex::Captures<'_>| {
+            let target = caps.get(1).map(|value| value.as_str()).unwrap_or("");
+            let backed = image_map
+                .iter()
+                .any(|((image_page, _), path)| *image_page == page_index && path == target);
+            if backed {
+                caps.get(0)
+                    .map(|value| value.as_str())
+                    .unwrap_or_default()
+                    .to_owned()
+            } else {
+                String::new()
+            }
+        })
+        .to_string()
 }
 
 fn strip_markdown_images(markdown: String) -> String {
@@ -404,22 +448,29 @@ fn strip_markdown_images(markdown: String) -> String {
 
 fn resolve_comic_page_image_path(
     page: &OcrPage,
-    image_map: &HashMap<String, String>,
+    image_map: &HashMap<(usize, String), String>,
 ) -> Option<String> {
     for image in &page.images {
-        if let Some(mapped) = image_map.get(&image.id) {
+        if let Some(mapped) = image_map.get(&(page.index, image.id.clone())) {
             return Some(mapped.clone());
         }
     }
 
     let first_markdown_target = first_markdown_image_target(&page.markdown)?;
-    image_map.get(&first_markdown_target).cloned().or_else(|| {
-        if first_markdown_target.starts_with("../images/") {
-            Some(first_markdown_target)
-        } else {
-            None
-        }
-    })
+    image_map
+        .get(&(page.index, first_markdown_target.clone()))
+        .cloned()
+        .or_else(|| {
+            if first_markdown_target.starts_with("../images/")
+                && image_map
+                    .values()
+                    .any(|mapped| mapped == &first_markdown_target)
+            {
+                Some(first_markdown_target)
+            } else {
+                None
+            }
+        })
 }
 
 fn first_markdown_image_target(markdown: &str) -> Option<String> {
@@ -643,7 +694,7 @@ fn join_lines_trimmed(lines: &[&str]) -> String {
     lines.join("\n").trim().to_owned()
 }
 
-fn render_markdown_to_html(markdown: &str) -> String {
+fn render_markdown_to_html(markdown: &str, valid_image_targets: &HashSet<String>) -> String {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_STRIKETHROUGH);
@@ -658,6 +709,7 @@ fn render_markdown_to_html(markdown: &str) -> String {
         .replace("<blockquote>", "<aside class=\"callout\">")
         .replace("</blockquote>", "</aside>");
 
+    let html_output = crate::sanitize::sanitize_html_fragment(&html_output, valid_image_targets);
     let html_output = make_xhtml_compatible(&html_output);
 
     add_heading_anchors(html_output)
@@ -674,7 +726,8 @@ fn render_markdown_to_html(markdown: &str) -> String {
 /// `<td>`) is still out of scope.
 fn make_xhtml_compatible(html: &str) -> String {
     let closed = close_void_elements(html);
-    escape_bare_ampersands(&closed)
+    let without_html_entities = closed.replace("&nbsp;", "\u{00a0}");
+    escape_bare_ampersands(&without_html_entities)
 }
 
 fn close_void_elements(html: &str) -> String {
@@ -782,46 +835,69 @@ fn add_heading_anchors(input: String) -> String {
 }
 
 fn wrap_xhtml_document(title: &str, language: &str, body_html: &str) -> String {
-    let escaped_title = xml_escape(title);
-    let escaped_lang = xml_escape(language);
+    let escaped_title = crate::sanitize::xml_escape(title);
+    let escaped_lang = crate::sanitize::xml_escape(language);
     format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"{escaped_lang}\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <title>{escaped_title}</title>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"../styles/book.css\" />\n  </head>\n  <body class=\"chapter\">\n{body_html}\n  </body>\n</html>\n"
     )
 }
 
 fn render_comic_page_xhtml(title: &str, language: &str, image_src: &str) -> String {
-    let escaped_title = xml_escape(title);
-    let escaped_lang = xml_escape(language);
-    let escaped_src = xml_escape(image_src);
+    let escaped_title = crate::sanitize::xml_escape(title);
+    let escaped_lang = crate::sanitize::xml_escape(language);
+    let escaped_src = crate::sanitize::xml_escape(image_src);
 
     format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"{escaped_lang}\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <title>{escaped_title}</title>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"../styles/book.css\" />\n  </head>\n  <body class=\"chapter comic-page\">\n    <div class=\"comic-frame\">\n      <img src=\"{escaped_src}\" alt=\"{escaped_title}\" />\n    </div>\n  </body>\n</html>\n"
     )
 }
 
+fn matching_image_extension(original_id: &str, media_type: &str, sniffed: &str) -> String {
+    let original_extension = original_id
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase());
+    let matches = matches!(
+        (media_type, original_extension.as_deref()),
+        ("image/jpeg", Some("jpg" | "jpeg")) | ("image/png", Some("png"))
+    );
+    if matches {
+        original_extension.unwrap_or_else(|| sniffed.to_owned())
+    } else {
+        sniffed.to_owned()
+    }
+}
+
 fn unique_asset_name(
     original_id: &str,
     page_index: usize,
     index_in_page: usize,
+    extension: &str,
     used: &mut HashSet<String>,
 ) -> String {
     let sanitized = sanitize_asset_name(original_id);
-    if used.insert(sanitized.clone()) {
-        return sanitized;
-    }
-
     let stem = sanitized
         .rsplit_once('.')
         .map(|(stem, _)| stem)
+        .filter(|stem| !stem.is_empty())
         .unwrap_or("image");
-    let ext = sanitized
-        .rsplit_once('.')
-        .map(|(_, ext)| ext)
-        .unwrap_or("bin");
 
-    let candidate = format!("{stem}-p{page_index:04}-{index_in_page:02}.{ext}");
-    used.insert(candidate.clone());
-    candidate
+    let candidate = format!("{stem}.{extension}");
+    if used.insert(candidate.clone()) {
+        return candidate;
+    }
+
+    let mut counter = 2_usize;
+    loop {
+        let candidate = format!(
+            "{stem}-p{:04}-{:02}-{counter}.{extension}",
+            page_index + 1,
+            index_in_page + 1
+        );
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        counter += 1;
+    }
 }
 
 fn sanitize_asset_name(input: &str) -> String {
@@ -845,22 +921,6 @@ fn sanitize_asset_name(input: &str) -> String {
         cleaned
     } else {
         format!("{cleaned}.bin")
-    }
-}
-
-fn media_type_from_filename(filename: &str) -> &'static str {
-    if let Some((_, ext)) = filename.rsplit_once('.') {
-        match ext.to_ascii_lowercase().as_str() {
-            "jpg" | "jpeg" => "image/jpeg",
-            "png" => "image/png",
-            "gif" => "image/gif",
-            "webp" => "image/webp",
-            "svg" => "image/svg+xml",
-            "bmp" => "image/bmp",
-            _ => "application/octet-stream",
-        }
-    } else {
-        "application/octet-stream"
     }
 }
 
@@ -897,24 +957,16 @@ fn slugify(value: &str) -> String {
     }
 }
 
-fn xml_escape(input: &str) -> String {
-    input
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_ocr_image_base64, make_xhtml_compatible, render_markdown_to_html,
-        replace_table_placeholders, resolve_comic_page_image_path, split_into_chapters,
+        decode_ocr_image_base64, extract_images, make_xhtml_compatible, matching_image_extension,
+        render_markdown_to_html, replace_table_placeholders, resolve_comic_page_image_path,
+        split_into_chapters, strip_nonlocal_markdown_images, wrap_xhtml_document,
     };
     use crate::models::{OcrPage, OcrTable, TableFormat};
     use serde_json::json;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
     #[test]
     fn split_uses_h1_boundaries() {
@@ -1007,11 +1059,16 @@ mod tests {
         // renderer, so void elements and bare ampersands must be normalized for XHTML.
         let rendered = render_markdown_to_html(
             "<table><tr><td>AT&T<br></td><td><img src=\"a.png\"></td></tr></table>",
+            &HashSet::new(),
         );
 
         assert!(rendered.contains("AT&amp;T"));
         assert!(rendered.contains("<br />"));
-        assert!(rendered.contains("<img src=\"a.png\" />"));
+        assert!(
+            !rendered.contains("<img"),
+            "untrusted non-generated images are removed entirely"
+        );
+        assert!(!rendered.contains("a.png"));
         assert!(!rendered.contains("<br>"));
     }
 
@@ -1027,6 +1084,172 @@ mod tests {
         assert!(!normalized.contains("<br /> />"));
         assert_eq!(normalized.matches("<br />").count(), 1);
         assert_eq!(normalized.matches("<img src=\"x.png\" />").count(), 1);
+    }
+
+    #[test]
+    fn rendered_footnotes_keep_their_semantic_classes_and_targets() {
+        let rendered =
+            render_markdown_to_html("A note.[^1]\n\n[^1]: The footnote.", &HashSet::new());
+
+        assert!(rendered.contains("class=\"footnote-reference\""));
+        assert!(rendered.contains("class=\"footnote-definition-label\""));
+        assert!(rendered.contains("class=\"footnote-definition\""));
+        assert!(rendered.contains("href=\"#1\""));
+        assert!(rendered.contains("id=\"1\""));
+    }
+
+    #[test]
+    fn rendered_ocr_html_is_inert_and_xml_parseable() {
+        let rendered = render_markdown_to_html(
+            "<table><tr><td>one &minus; two<script>alert(1)</script><form><input name=\"x\"></form><img src=\"https://remote.invalid/track.png\" onclick=\"alert(1)\"><img src=\"../images/local.png\"></td></tr></table>",
+            &HashSet::from([String::from("../images/local.png")]),
+        );
+        let document = wrap_xhtml_document("Test", "en", &rendered);
+
+        let mut reader = quick_xml::Reader::from_str(&document);
+        loop {
+            match reader.read_event() {
+                Ok(quick_xml::events::Event::Eof) => break,
+                Ok(_) => {}
+                Err(error) => panic!("rendered XHTML should parse as XML: {error}"),
+            }
+        }
+
+        assert!(
+            rendered.contains('−'),
+            "HTML5 entities should become Unicode text: {rendered}"
+        );
+        assert!(rendered.contains("../images/local.png"));
+        assert!(
+            !rendered.contains("script"),
+            "scripts must be removed: {rendered}"
+        );
+        assert!(
+            !rendered.contains("<form"),
+            "forms must be removed: {rendered}"
+        );
+        assert!(
+            !rendered.contains("onclick"),
+            "event handlers must be removed: {rendered}"
+        );
+        assert!(
+            !rendered.contains("remote.invalid"),
+            "remote images must be removed: {rendered}"
+        );
+    }
+
+    #[test]
+    fn jpeg_image_keeps_matching_original_extension() {
+        let valid_jpeg = "/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAAaADAAQAAAABAAAAAQAAAAD/7QA4UGhvdG9zaG9wIDMuMAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZjwCyBOmACZjs+EJ+/8AAEQgAAQABAwEiAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/bAEMAAgICAgICAwICAwUDAwMFBgUFBQUGCAYGBgYGCAoICAgICAgKCgoKCgoKCgwMDAwMDA4ODg4ODw8PDw8PDw8PD//bAEMBAgICBAQEBwQEBxALCQsQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEP/dAAQAAf/aAAwDAQACEQMRAD8A/fyiiigD/9k=";
+        let pages = vec![OcrPage {
+            index: 0,
+            markdown: String::new(),
+            images: vec![crate::models::OcrImage {
+                id: String::from("img-0.jpeg"),
+                image_base64: Some(valid_jpeg.to_string()),
+                extra: HashMap::new(),
+            }],
+            tables: Vec::new(),
+            hyperlinks: Vec::new(),
+            header: None,
+            footer: None,
+            dimensions: None,
+        }];
+
+        let extracted = extract_images(&pages, true).expect("valid JPEG should be kept");
+        assert_eq!(extracted.images.len(), 1);
+        assert_eq!(extracted.images[0].media_type, "image/jpeg");
+        assert_eq!(extracted.images[0].file_name, "img-0.jpeg");
+    }
+
+    #[test]
+    fn invalid_ocr_images_are_skipped_without_repeating_across_pages() {
+        let valid_png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC";
+        let pages = vec![
+            OcrPage {
+                index: 0,
+                markdown: String::new(),
+                images: vec![
+                    crate::models::OcrImage {
+                        id: String::from("img-0.jpeg"),
+                        image_base64: Some(String::from("not base64 at all")),
+                        extra: HashMap::new(),
+                    },
+                    crate::models::OcrImage {
+                        id: String::from("img-1.jpeg"),
+                        image_base64: Some(valid_png.to_string()),
+                        extra: HashMap::new(),
+                    },
+                ],
+                tables: Vec::new(),
+                hyperlinks: Vec::new(),
+                header: None,
+                footer: None,
+                dimensions: None,
+            },
+            OcrPage {
+                index: 1,
+                markdown: String::new(),
+                images: vec![crate::models::OcrImage {
+                    id: String::from("img-0.jpeg"),
+                    image_base64: Some(valid_png.to_string()),
+                    extra: HashMap::new(),
+                }],
+                tables: Vec::new(),
+                hyperlinks: Vec::new(),
+                header: None,
+                footer: None,
+                dimensions: None,
+            },
+        ];
+
+        let extracted = extract_images(&pages, true)
+            .expect("one bad image payload should not abort conversion");
+        assert_eq!(
+            extracted.images.len(),
+            2,
+            "the repeated id on page two is a different image"
+        );
+        assert!(extracted
+            .images
+            .iter()
+            .all(|image| image.media_type == "image/png"));
+        assert!(extracted
+            .images
+            .iter()
+            .all(|image| image.file_name.ends_with(".png")));
+        assert_eq!(
+            matching_image_extension("img-0.jpeg", "image/jpeg", "jpg"),
+            "jpeg"
+        );
+        assert_eq!(
+            matching_image_extension("img-0.png", "image/jpeg", "jpg"),
+            "jpg"
+        );
+
+        let cover_only = extract_images(&pages, false)
+            .expect("cover extraction should skip invalid first-page images");
+        assert_eq!(cover_only.images.len(), 1);
+        assert_eq!(
+            cover_only.cover_image.as_deref(),
+            Some(cover_only.images[0].file_name.as_str())
+        );
+    }
+
+    #[test]
+    fn generatedlooking_markdown_images_must_be_backed_by_page_assets() {
+        let image_map = HashMap::from([(
+            (0_usize, String::from("img-0.png")),
+            String::from("../images/valid.png"),
+        )]);
+        let stripped = strip_nonlocal_markdown_images(
+            String::from("![evil](../images/evil.png)\n![good](../images/valid.png)"),
+            0,
+            &image_map,
+        );
+
+        assert!(!stripped.contains("evil.png"));
+        assert!(stripped.contains("../images/valid.png"));
     }
 
     #[test]
@@ -1047,7 +1270,7 @@ mod tests {
         };
 
         let map = HashMap::from([(
-            String::from("img-1.png"),
+            (0_usize, String::from("img-1.png")),
             String::from("../images/img-1.png"),
         )]);
         let resolved = resolve_comic_page_image_path(&page, &map);
@@ -1068,6 +1291,16 @@ mod tests {
         };
 
         let resolved = resolve_comic_page_image_path(&page, &HashMap::new());
+        assert_eq!(
+            resolved, None,
+            "an unmapped generated-looking path must not be trusted"
+        );
+
+        let mapped = HashMap::from([(
+            (1_usize, String::from("img-1.png")),
+            String::from("../images/page-002.jpg"),
+        )]);
+        let resolved = resolve_comic_page_image_path(&page, &mapped);
         assert_eq!(resolved.as_deref(), Some("../images/page-002.jpg"));
     }
 }

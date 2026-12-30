@@ -453,7 +453,7 @@ fn map_named_entry_error(name: &str, error: ZipError) -> BaegunError {
     }
 }
 
-fn inspect_image(
+pub(crate) fn inspect_image(
     bytes: &[u8],
 ) -> std::result::Result<(&'static str, &'static str, u32, u32), String> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -750,7 +750,10 @@ fn render_book(
         ..
     } = comic_info;
     let language = if cfg.language.trim().is_empty() || cfg.language.eq_ignore_ascii_case("en") {
-        metadata.language.unwrap_or_else(|| "en".to_string())
+        metadata
+            .language
+            .filter(|value| crate::sanitize::is_valid_language_tag(value))
+            .unwrap_or_else(|| "en".to_string())
     } else {
         cfg.language.clone()
     };
