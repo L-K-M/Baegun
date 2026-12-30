@@ -7,6 +7,7 @@ mod mistral;
 mod models;
 mod normalize;
 mod output;
+mod service;
 mod validate;
 
 pub use errors::{BaegunError, ErrorKind, Result};
