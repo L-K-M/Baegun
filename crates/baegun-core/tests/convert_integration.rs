@@ -105,6 +105,55 @@ fn converts_cached_ocr_fixture_to_epub() {
 }
 
 #[test]
+fn cached_pdf_pages_are_stitched_before_epub_packaging() {
+    let workspace = TestWorkspace::new("stitched-pages");
+    let input_pdf = workspace.path("input/book.pdf");
+    let output_epub = workspace.path("output/book.epub");
+    let cache_dir = workspace.path("cache");
+
+    if let Some(parent) = input_pdf.parent() {
+        fs::create_dir_all(parent).expect("input directory should be created");
+    }
+
+    let pdf_bytes = b"%PDF-1.4\n% Baegun page stitching fixture\n";
+    fs::write(&input_pdf, pdf_bytes).expect("input PDF fixture should be written");
+
+    let cfg = fixture_config(input_pdf, output_epub, cache_dir);
+    seed_cache_json(
+        &cfg,
+        pdf_bytes,
+        r##"{
+  "model": "mistral-ocr-latest",
+  "pages": [
+    {
+      "index": 0,
+      "markdown": "# Fixture Book\n\nThere are no mice in the air, I'm afraid, but you"
+    },
+    {
+      "index": 1,
+      "markdown": "might catch a bat, and that's very like a mouse.\n\nA complete paragraph follows."
+    }
+  ]
+}"##,
+    );
+
+    let summary = convert_pdf_to_epub(&cfg).expect("stitched fixture conversion should succeed");
+    let mut archive = ZipArchive::new(File::open(&summary.output_path).expect("epub should exist"))
+        .expect("epub archive should be readable");
+    let chapter_path = zip_entry_names(&mut archive)
+        .into_iter()
+        .find(|name| name.starts_with("OEBPS/text/chapter-001-"))
+        .expect("chapter entry should exist");
+    let chapter = read_zip_entry(&mut archive, &chapter_path);
+
+    assert!(chapter.contains("but you\nmight catch a bat"), "{chapter}");
+    assert!(
+        !chapter.contains("but you</p>"),
+        "page continuation must not become a new paragraph: {chapter}"
+    );
+}
+
+#[test]
 fn disabled_body_images_still_uses_first_page_image_as_cover() {
     let workspace = TestWorkspace::new("cover-without-body-images");
     let input_pdf = workspace.path("input/book.pdf");

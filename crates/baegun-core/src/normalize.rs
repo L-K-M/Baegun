@@ -49,7 +49,7 @@ pub fn normalize_to_rendered_book(
         }
     }
 
-    let full_markdown = page_markdown.join("\n\n");
+    let full_markdown = crate::page_stitch::stitch_page_markdown(&page_markdown);
     let chapter_drafts = split_into_chapters(&full_markdown);
 
     if chapter_drafts.is_empty() {
