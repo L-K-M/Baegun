@@ -288,6 +288,10 @@ where
         images: rendered.images.len(),
         cache_hit,
         validation,
+        title: rendered.title.clone(),
+        author: rendered.author.clone(),
+        language: rendered.language.clone(),
+        publisher: rendered.publisher.clone(),
     };
 
     emit_progress(
@@ -361,6 +365,10 @@ where
         images: rendered.images.len(),
         cache_hit: false,
         validation,
+        title: rendered.title.clone(),
+        author: rendered.author.clone(),
+        language: rendered.language.clone(),
+        publisher: rendered.publisher.clone(),
     };
     emit_progress(
         &mut on_progress,

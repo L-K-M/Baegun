@@ -114,6 +114,7 @@ CBZ archives are read in place without extraction. Baegun rejects encrypted entr
 - When `Run epubcheck` is enabled, the desktop app resolves `epubcheck` from `PATH`, bundled resources, common Homebrew/MacPorts locations, or `EPUBCHECK_BIN`.
 - `PDF comic mode` emits one image-first EPUB chapter per PDF page using OCR image payloads. CBZ always emits fixed-layout image pages.
 - The queue supports per-file removal, and the conversion progress modal supports canceling the remaining queue after the current file finishes.
+- Finished rows show the resolved title and author and offer an edit action that rebuilds the EPUB from cached OCR text with explicit title, author, and publisher overrides, without making another OCR request. If the OCR cache is no longer available, the rebuild asks for a normal conversion with an API key.
 - Desktop completion and cancellation summaries count only files included in the current run, not results retained from earlier runs.
 
 # Development

@@ -9,6 +9,7 @@
     Checkbox,
     DataTable,
     DownloadIcon,
+    EditIcon,
     ErrorBanner,
     ModalDialog,
     Notification,
@@ -20,7 +21,13 @@
     getSystem7WindowStyle
   } from '@lkmc/system7-ui';
 
-  import type { ConversionJob, ConvertProgressEvent, ConvertRequest, SystemColors } from '#lib/types.ts';
+  import type {
+    ConversionJob,
+    ConvertProgressEvent,
+    ConvertRequest,
+    JobMetadata,
+    SystemColors
+  } from '#lib/types.ts';
   import { TauriService } from '#lib/tauri.ts';
   import { notifications } from '#lib/util/notifications.ts';
   import { WindowManager } from '#lib/windowManager.ts';
@@ -28,11 +35,11 @@
   type SortColumn = 'file' | 'status' | 'output' | 'detail';
 
   const tableColumns = [
-    { key: 'file', label: 'File', width: '32%', sortable: true },
-    { key: 'status', label: 'Status', width: '12%', sortable: true },
-    { key: 'output', label: 'Output', width: '28%', sortable: true },
-    { key: 'detail', label: 'Details', width: '22%', sortable: true },
-    { key: 'remove', label: '', width: '6%', align: 'right' as const, sortable: false }
+    { key: 'file', label: 'File', width: '30%', sortable: true },
+    { key: 'status', label: 'Status', width: '11%', sortable: true },
+    { key: 'output', label: 'Output', width: '26%', sortable: true },
+    { key: 'detail', label: 'Details', width: '23%', sortable: true },
+    { key: 'remove', label: '', width: '10%', align: 'right' as const, sortable: false }
   ];
 
   const MISTRAL_API_KEYS_URL = 'https://console.mistral.ai/home?profile_dialog=api-keys';
@@ -75,6 +82,13 @@
   let isWindowShaded = false;
   let isDropActive = false;
   let showSettingsDialog = false;
+  let showMetadataDialog = false;
+  let editingMetadataJobId: string | null = null;
+  let editingTitle = '';
+  let editingAuthor = '';
+  let editingPublisher = '';
+  let metadataError = '';
+  let savingMetadata = false;
   let outputDirDropArmed = false;
   let activeJobPath: string | null = null;
   let cancelRequested = false;
@@ -93,7 +107,8 @@
   $: pendingPdfCount = jobs.filter((job) => job.status === 'pending' && isPdf(job.path)).length;
   $: pendingPdfNeedsApiKey = missingApiKey && pendingPdfCount > 0;
   $: missingOutputDir = outputDir.trim().length === 0;
-  $: convertDisabled = converting || pendingCount === 0 || pendingPdfNeedsApiKey || missingOutputDir;
+  $: convertDisabled =
+    converting || savingMetadata || pendingCount === 0 || pendingPdfNeedsApiKey || missingOutputDir;
   $: openTargetDisabled = doneCount === 0 || missingOutputDir;
   $: convertDisabledMessage = [
     pendingPdfNeedsApiKey ? 'Set the API key in Settings for pending PDFs.' : '',
@@ -359,7 +374,7 @@
   }
 
   function removeJob(id: string) {
-    if (converting) {
+    if (converting || savingMetadata) {
       return;
     }
 
@@ -459,7 +474,9 @@
         updateJob(job.id, {
           status: 'done',
           outputPath: result.output_path,
-          message: `pages=${result.pages_processed}, chapters=${result.chapters}`
+          message: `pages=${result.pages_processed}, chapters=${result.chapters}`,
+          metadata: metadataFromResponse(result),
+          request
         });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -505,6 +522,93 @@
     converting = false;
     cancelRequested = false;
     showProgressModal = false;
+  }
+
+  function metadataFromResponse(result: {
+    title: string;
+    author: string | null;
+    language: string;
+    publisher: string | null;
+  }): JobMetadata {
+    return {
+      title: result.title,
+      author: result.author ?? '',
+      language: result.language,
+      publisher: result.publisher ?? ''
+    };
+  }
+
+  function openMetadataDialog(job: ConversionJob) {
+    if (converting || savingMetadata || !job.metadata) {
+      return;
+    }
+
+    editingMetadataJobId = job.id;
+    editingTitle = job.metadata.title;
+    editingAuthor = job.metadata.author;
+    editingPublisher = job.metadata.publisher;
+    metadataError = '';
+    showMetadataDialog = true;
+  }
+
+  function closeMetadataDialog() {
+    if (savingMetadata) {
+      return;
+    }
+    showMetadataDialog = false;
+    editingMetadataJobId = null;
+    metadataError = '';
+  }
+
+  async function saveMetadataDialog() {
+    if (savingMetadata || !editingMetadataJobId) {
+      return;
+    }
+
+    const job = jobs.find((entry) => entry.id === editingMetadataJobId);
+    if (!job || !job.outputPath) {
+      metadataError = 'This book no longer has an output file to rebuild.';
+      return;
+    }
+
+    const baseRequest: ConvertRequest = job.request ?? {
+      input_path: job.path,
+      output_path: job.outputPath,
+      include_images: true,
+      comic_mode: false,
+      quiet: true,
+      verbose: false
+    };
+    const rebuildRequest: ConvertRequest = {
+      ...baseRequest,
+      output_path: job.outputPath,
+      api_key: null,
+      cache_only: true,
+      no_cache: false,
+      title: editingTitle.trim() || null,
+      author: editingAuthor.trim() || null,
+      publisher: editingPublisher.trim() || null,
+      quiet: true,
+      verbose: false
+    };
+
+    savingMetadata = true;
+    metadataError = '';
+    try {
+      const result = await TauriService.convertBook(rebuildRequest);
+      updateJob(job.id, {
+        outputPath: result.output_path,
+        message: `pages=${result.pages_processed}, chapters=${result.chapters}`,
+        metadata: metadataFromResponse(result),
+        request: { ...baseRequest, title: rebuildRequest.title, author: rebuildRequest.author, publisher: rebuildRequest.publisher }
+      });
+      notifications.add(`Updated metadata for ${basename(job.path)}.`, 'success');
+      savingMetadata = false;
+      closeMetadataDialog();
+    } catch (error) {
+      savingMetadata = false;
+      metadataError = error instanceof Error ? error.message : String(error);
+    }
   }
 
   function updateJob(id: string, patch: Partial<ConversionJob>) {
@@ -655,16 +759,40 @@
                   <span class="status status-{job.status}">{job.status}</span>
                 </td>
                 <td class="col-output">{job.outputPath || '-'}</td>
-                <td class="col-detail">{job.message || '-'}</td>
+                <td class="col-detail">
+                  {#if job.metadata?.title}
+                    <div
+                      class="job-meta"
+                      title={`${job.metadata.title}${job.metadata.author ? ` — by ${job.metadata.author}` : ''}`}
+                    >
+                      {job.metadata.title}{#if job.metadata.author}<span class="job-author">
+                          — {job.metadata.author}</span
+                        >{/if}
+                    </div>
+                  {/if}
+                  <div class="job-detail">{job.message || '-'}</div>
+                </td>
                 <td class="col-remove">
-                  <Button
-                    variant="icon"
-                    title={`Remove ${basename(job.path)} from queue`}
-                    onclick={() => removeJob(job.id)}
-                    disabled={converting}
-                  >
-                    <TrashIcon alt={`Remove ${basename(job.path)}`} size={16} />
-                  </Button>
+                  <div class="row-actions">
+                    {#if job.status === 'done' && job.metadata}
+                      <Button
+                        variant="icon"
+                        title={`Edit metadata for ${basename(job.path)}`}
+                        onclick={() => openMetadataDialog(job)}
+                        disabled={converting || savingMetadata}
+                      >
+                        <EditIcon alt={`Edit metadata for ${basename(job.path)}`} size={16} />
+                      </Button>
+                    {/if}
+                    <Button
+                      variant="icon"
+                      title={`Remove ${basename(job.path)} from queue`}
+                      onclick={() => removeJob(job.id)}
+                      disabled={converting || savingMetadata}
+                    >
+                      <TrashIcon alt={`Remove ${basename(job.path)}`} size={16} />
+                    </Button>
+                  </div>
                 </td>
               </tr>
             {/each}
@@ -746,6 +874,39 @@
         </div>
         <div class="settings-dialog-actions">
           <Button variant="primary" onclick={closeSettingsDialog}>Done</Button>
+        </div>
+      </div>
+    </ModalDialog>
+  {/if}
+
+  {#if showMetadataDialog}
+    <ModalDialog width="440px" onclose={closeMetadataDialog}>
+      <div class="metadata-dialog">
+        <h3>Book Metadata</h3>
+        <label>
+          Title
+          <TextInput bind:value={editingTitle} placeholder="Detected title" />
+        </label>
+        <label>
+          Author
+          <TextInput bind:value={editingAuthor} placeholder="Detected author" />
+        </label>
+        <label>
+          Publisher
+          <TextInput bind:value={editingPublisher} placeholder="Detected publisher" />
+        </label>
+        <p class="metadata-hint">
+          Saving rebuilds this EPUB from its cached OCR text without another OCR request. Clear a
+          field to use the detected value.
+        </p>
+        {#if metadataError}
+          <p class="metadata-error" role="alert">{metadataError}</p>
+        {/if}
+        <div class="metadata-actions">
+          <Button onclick={closeMetadataDialog} disabled={savingMetadata}>Cancel</Button>
+          <Button variant="primary" onclick={saveMetadataDialog} disabled={savingMetadata}>
+            {savingMetadata ? 'Saving...' : 'Save & Rebuild'}
+          </Button>
         </div>
       </div>
     </ModalDialog>
@@ -917,23 +1078,23 @@
   }
 
   .col-file {
-    width: 32%;
+    width: 30%;
   }
 
   .col-status {
-    width: 12%;
+    width: 11%;
   }
 
   .col-output {
-    width: 28%;
+    width: 26%;
   }
 
   .col-detail {
-    width: 22%;
+    width: 23%;
   }
 
   .col-remove {
-    width: 6%;
+    width: 10%;
     text-align: right;
   }
 
@@ -960,6 +1121,51 @@
   .col-output,
   .col-detail {
     overflow-wrap: anywhere;
+  }
+
+  .job-meta {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .job-author {
+    margin-left: 4px;
+    color: #444;
+  }
+
+  .job-detail {
+    color: #333;
+  }
+
+  .row-actions {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .metadata-dialog {
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .metadata-hint {
+    margin: 0;
+    color: #444;
+  }
+
+  .metadata-error {
+    margin: 0;
+    color: #b32020;
+  }
+
+  .metadata-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
   }
 
   .status {
@@ -1074,7 +1280,7 @@
     }
 
     .col-remove {
-      width: 10%;
+      width: 12%;
     }
   }
 </style>

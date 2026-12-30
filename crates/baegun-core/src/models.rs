@@ -194,6 +194,10 @@ pub struct ConvertSummary {
     pub images: usize,
     pub cache_hit: bool,
     pub validation: Option<ValidationResult>,
+    pub title: String,
+    pub author: Option<String>,
+    pub language: String,
+    pub publisher: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

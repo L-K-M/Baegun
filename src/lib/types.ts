@@ -1,11 +1,20 @@
 export type JobStatus = 'pending' | 'running' | 'done' | 'error';
 
+export interface JobMetadata {
+  title: string;
+  author: string;
+  language: string;
+  publisher: string;
+}
+
 export interface ConversionJob {
   id: string;
   path: string;
   status: JobStatus;
   outputPath?: string;
   message?: string;
+  metadata?: JobMetadata;
+  request?: ConvertRequest;
 }
 
 export interface ConvertRequest {
@@ -31,6 +40,7 @@ export interface ConvertRequest {
   debug_dir?: string | null;
   quiet?: boolean;
   verbose?: boolean;
+  cache_only?: boolean;
 }
 
 export interface ConvertResponse {
@@ -41,6 +51,10 @@ export interface ConvertResponse {
   cache_hit: boolean;
   validation_warnings: number;
   validation_errors: number;
+  title: string;
+  author: string | null;
+  language: string;
+  publisher: string | null;
 }
 
 export type ConvertStage =

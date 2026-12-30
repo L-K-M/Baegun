@@ -65,6 +65,8 @@ fn converts_cached_ocr_fixture_to_epub() {
     assert_eq!(summary.chapters, 2);
     assert_eq!(summary.images, 1);
     assert_eq!(summary.output_path, output_epub);
+    assert_eq!(summary.title, "Fixture Book");
+    assert_eq!(summary.language, "en");
 
     let mut archive = ZipArchive::new(File::open(&summary.output_path).expect("epub should exist"))
         .expect("epub archive should be readable");
@@ -400,6 +402,8 @@ fn converts_cbz_to_fixed_layout_epub_without_ocr() {
     assert_eq!(summary.pages_processed, 2);
     assert_eq!(summary.chapters, 2);
     assert_eq!(summary.images, 2);
+    assert_eq!(summary.title, "Explicit Title");
+    assert_eq!(summary.language, "ja");
     assert!(!summary.cache_hit);
     assert!(!progress
         .iter()

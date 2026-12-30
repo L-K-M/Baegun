@@ -30,6 +30,7 @@ No Python runtime or Tk GUI remains in the main architecture.
 - After at least one successful conversion, the desktop app can open the selected target output folder.
 - During desktop conversions, backend stage progress events are emitted and shown in the progress modal. PDF uses input, OCR, normalize, package, optional validate, and complete; CBZ omits OCR/cache work.
 - The desktop queue supports per-file removal, and the progress modal includes a cancel button that stops after the current in-flight file.
+- Finished desktop rows show the resolved title/author and can rebuild the EPUB from the cached OCR payload with explicit title, author, and publisher overrides (`cache_only` requests suppress API keys/network use and report a missing-cache message instead of paying for OCR again).
 - EPUB output marks the first extracted image from the first PDF page as the cover image.
 - EPUB metadata is resolved from explicit config, cover/title-page OCR text, PDF metadata, and best-effort Mistral LLM generation from OCR content when needed.
 - CBZ metadata is parsed locally from one bounded root `ComicInfo.xml`; explicit config wins. Deleted page records are filtered, and only `Manga=YesAndRightToLeft` enables RTL.

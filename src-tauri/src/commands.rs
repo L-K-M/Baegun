@@ -1,5 +1,6 @@
 use baegun_core::{
-    convert_to_epub_with_progress, ConvertConfig, ConvertProgress, ConvertStage, TableFormat,
+    convert_to_epub_with_progress, ConvertConfig, ConvertProgress, ConvertStage, ErrorKind,
+    TableFormat,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -33,6 +34,7 @@ pub struct ConvertRequest {
     pub debug_dir: Option<String>,
     pub quiet: Option<bool>,
     pub verbose: Option<bool>,
+    pub cache_only: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -44,6 +46,10 @@ pub struct ConvertResponse {
     pub cache_hit: bool,
     pub validation_warnings: usize,
     pub validation_errors: usize,
+    pub title: String,
+    pub author: Option<String>,
+    pub language: String,
+    pub publisher: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -68,10 +74,15 @@ pub async fn convert_book(
         .map(PathBuf::from)
         .unwrap_or_else(|| input_path.with_extension("epub"));
 
-    let api_key = request
-        .api_key
-        .or_else(|| env::var("MISTRAL_API_KEY").ok())
-        .filter(|value| !value.trim().is_empty());
+    let cache_only = request.cache_only.unwrap_or(false);
+    let api_key = if cache_only {
+        None
+    } else {
+        request
+            .api_key
+            .or_else(|| env::var("MISTRAL_API_KEY").ok())
+            .filter(|value| !value.trim().is_empty())
+    };
 
     let table_format = request
         .table_format
@@ -109,7 +120,11 @@ pub async fn convert_book(
         include_images: request.include_images.unwrap_or(true) || comic_mode,
         comic_mode,
         cache_dir,
-        no_cache: request.no_cache.unwrap_or(false),
+        no_cache: if cache_only {
+            false
+        } else {
+            request.no_cache.unwrap_or(false)
+        },
         validate: request.validate.unwrap_or(false),
         epubcheck_bin,
         keep_remote_file: request.keep_remote_file.unwrap_or(false),
@@ -140,7 +155,18 @@ pub async fn convert_book(
     })
     .await
     .map_err(|error| format!("Conversion task failed to join: {error}"))?
-    .map_err(|error| error.message)?;
+    .map_err(|error| {
+        if cache_only
+            && error.kind == ErrorKind::BadArgs
+            && error.message.contains("Missing API key")
+        {
+            String::from(
+                "The cached OCR for this book is no longer available. Convert it again with an API key.",
+            )
+        } else {
+            error.message
+        }
+    })?;
 
     let (validation_warnings, validation_errors) = summary
         .validation
@@ -156,6 +182,10 @@ pub async fn convert_book(
         cache_hit: summary.cache_hit,
         validation_warnings,
         validation_errors,
+        title: summary.title,
+        author: summary.author,
+        language: summary.language,
+        publisher: summary.publisher,
     })
 }
 
