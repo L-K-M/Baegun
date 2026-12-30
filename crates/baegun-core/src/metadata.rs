@@ -121,22 +121,21 @@ fn resolve_language(
 
 fn extract_pdf_metadata(pdf_bytes: &[u8]) -> BookMetadata {
     let pdf_text = String::from_utf8_lossy(pdf_bytes);
+    let info = find_pdf_info_dictionary(pdf_bytes);
     let mut metadata = BookMetadata {
-        title: find_pdf_info_string(&pdf_text, "Title")
-            .or_else(|| find_xml_text(&pdf_text, "dc:title")),
-        author: find_pdf_info_string(&pdf_text, "Author")
-            .or_else(|| find_xml_text(&pdf_text, "dc:creator")),
-        language: find_pdf_info_string(&pdf_text, "Lang")
+        title: find_pdf_string(info, "Title").or_else(|| find_xml_text(&pdf_text, "dc:title")),
+        author: find_pdf_string(info, "Author").or_else(|| find_xml_text(&pdf_text, "dc:creator")),
+        language: find_pdf_string(pdf_bytes, "Lang")
             .or_else(|| find_xml_text(&pdf_text, "dc:language")),
-        publisher: find_pdf_info_string(&pdf_text, "Publisher")
+        publisher: find_pdf_string(info, "Publisher")
             .or_else(|| find_xml_text(&pdf_text, "dc:publisher")),
-        description: find_pdf_info_string(&pdf_text, "Subject")
+        description: find_pdf_string(info, "Subject")
             .or_else(|| find_xml_text(&pdf_text, "dc:description")),
         subjects: Vec::new(),
     };
 
-    if let Some(keywords) = find_pdf_info_string(&pdf_text, "Keywords")
-        .or_else(|| find_xml_text(&pdf_text, "pdf:Keywords"))
+    if let Some(keywords) =
+        find_pdf_string(info, "Keywords").or_else(|| find_xml_text(&pdf_text, "pdf:Keywords"))
     {
         push_subjects(&mut metadata.subjects, split_keywords(&keywords));
     }
@@ -304,29 +303,48 @@ fn is_cover_noise(line: &str) -> bool {
         || lower.contains("https://")
 }
 
-fn find_pdf_info_string(pdf_text: &str, key: &str) -> Option<String> {
-    let pattern = format!(r"/{}\s*(\((?:\\.|[^\\)])*\)|<[^>]+>)", regex::escape(key));
-    let regex = Regex::new(&pattern).ok()?;
-    let captures = regex.captures(pdf_text)?;
-    decode_pdf_string(captures.get(1)?.as_str()).and_then(|value| clean_metadata_value(&value))
+/// The dictionary with the title and author of the document. Every bookmark has a
+/// title too, so a search through the whole file could end at the first chapter.
+///
+/// Empty when the file keeps it in a compressed stream, and the whole file when no
+/// trailer mentions one.
+fn find_pdf_info_dictionary(pdf_bytes: &[u8]) -> &[u8] {
+    // An edited PDF appends newer versions, so the last match counts.
+    let last_match = |pattern: &str| {
+        let regex = regex::bytes::Regex::new(pattern).ok()?;
+        let captures = regex.captures_iter(pdf_bytes).last()?;
+        Some(captures.get(1)?.as_bytes())
+    };
+
+    let Some(reference) = last_match(r"(?-u)/Info\s+(\d+\s+\d+)\s+R\b") else {
+        return pdf_bytes;
+    };
+    let id = String::from_utf8_lossy(reference);
+    let id = id.split_whitespace().collect::<Vec<_>>().join(r"\s+");
+    last_match(&format!(r"(?s-u)\b{id}\s+obj\b(.*?)\bendobj")).unwrap_or_default()
 }
 
-fn decode_pdf_string(raw: &str) -> Option<String> {
-    if raw.starts_with('(') && raw.ends_with(')') {
-        return Some(decode_pdf_literal_string(
-            &raw[1..raw.len().saturating_sub(1)],
-        ));
-    }
-
-    if raw.starts_with('<') && raw.ends_with('>') {
-        return decode_pdf_hex_string(&raw[1..raw.len().saturating_sub(1)]);
-    }
-
-    None
+/// Looks in the bytes rather than in text: the strings are often UTF-16, which
+/// does not survive a conversion to UTF-8.
+fn find_pdf_string(pdf_bytes: &[u8], key: &str) -> Option<String> {
+    let pattern = format!(
+        r"(?s-u)/{}\s*(\((?:\\.|[^\\)])*\)|<[^>]+>)",
+        regex::escape(key)
+    );
+    let regex = regex::bytes::Regex::new(&pattern).ok()?;
+    let captures = regex.captures(pdf_bytes)?;
+    decode_pdf_string(captures.get(1)?.as_bytes()).and_then(|value| clean_metadata_value(&value))
 }
 
-fn decode_pdf_literal_string(raw: &str) -> String {
-    let bytes = raw.as_bytes();
+fn decode_pdf_string(raw: &[u8]) -> Option<String> {
+    match raw {
+        [b'(', inner @ .., b')'] => decode_pdf_text(&unescape_pdf_literal_string(inner)),
+        [b'<', inner @ .., b'>'] => decode_pdf_text(&decode_pdf_hex_string(inner)?),
+        _ => None,
+    }
+}
+
+fn unescape_pdf_literal_string(bytes: &[u8]) -> Vec<u8> {
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
 
@@ -362,9 +380,11 @@ fn decode_pdf_literal_string(raw: &str) -> String {
                 {
                     index += 1;
                 }
-                if let Ok(value) = u8::from_str_radix(&raw[start..=index], 8) {
-                    decoded.push(value);
-                }
+                // Three digits can exceed a byte; PDF ignores what does not fit.
+                let value = bytes[start..=index]
+                    .iter()
+                    .fold(0_u16, |value, digit| value * 8 + u16::from(digit - b'0'));
+                decoded.push(value as u8);
             }
             other => decoded.push(other),
         }
@@ -372,26 +392,38 @@ fn decode_pdf_literal_string(raw: &str) -> String {
         index += 1;
     }
 
-    String::from_utf8_lossy(&decoded).into_owned()
+    decoded
 }
 
-fn decode_pdf_hex_string(raw: &str) -> Option<String> {
+fn decode_pdf_hex_string(raw: &[u8]) -> Option<Vec<u8>> {
     let mut hex = raw
-        .chars()
-        .filter(|ch| !ch.is_ascii_whitespace())
-        .collect::<String>();
+        .iter()
+        .copied()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .collect::<Vec<_>>();
     if hex.len() % 2 == 1 {
-        hex.push('0');
+        hex.push(b'0');
     }
 
-    let mut bytes = Vec::with_capacity(hex.len() / 2);
-    for chunk in hex.as_bytes().chunks(2) {
-        let pair = std::str::from_utf8(chunk).ok()?;
-        bytes.push(u8::from_str_radix(pair, 16).ok()?);
-    }
+    hex.chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+        .collect()
+}
 
-    if bytes.starts_with(&[0xFE, 0xFF]) {
-        let units = bytes[2..]
+/// PDFDocEncoding from 0x80 to 0xa0. Above that it matches Latin-1.
+const PDF_DOC_ENCODING: [char; 33] = [
+    '\u{2022}', '\u{2020}', '\u{2021}', '\u{2026}', '\u{2014}', '\u{2013}', '\u{0192}', '\u{2044}',
+    '\u{2039}', '\u{203a}', '\u{2212}', '\u{2030}', '\u{201e}', '\u{201c}', '\u{201d}', '\u{2018}',
+    '\u{2019}', '\u{201a}', '\u{2122}', '\u{fb01}', '\u{fb02}', '\u{0141}', '\u{0152}', '\u{0160}',
+    '\u{0178}', '\u{017d}', '\u{0131}', '\u{0142}', '\u{0153}', '\u{0161}', '\u{017e}', '\u{fffd}',
+    '\u{20ac}',
+];
+
+/// PDF text is UTF-16 or UTF-8 with a byte order mark, or PDFDocEncoding. Many
+/// programs also write UTF-8 without the mark.
+fn decode_pdf_text(bytes: &[u8]) -> Option<String> {
+    if let Some(utf16) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let units = utf16
             .as_chunks()
             .0
             .iter()
@@ -400,7 +432,16 @@ fn decode_pdf_hex_string(raw: &str) -> Option<String> {
         return String::from_utf16(&units).ok();
     }
 
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return Some(text.to_string());
+    }
+
+    let decode = |&byte: &u8| match byte {
+        0x80..=0xA0 => PDF_DOC_ENCODING[usize::from(byte - 0x80)],
+        _ => char::from(byte),
+    };
+    Some(bytes.iter().map(decode).collect())
 }
 
 fn find_xml_text(document: &str, tag: &str) -> Option<String> {
@@ -472,7 +513,12 @@ fn missing_opt(value: Option<&str>) -> bool {
 }
 
 fn clean_metadata_value(value: &str) -> Option<String> {
-    let cleaned = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    // XML has no room for control characters, not even escaped.
+    let cleaned = value
+        .split(|ch: char| ch.is_whitespace() || ch.is_control())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     if cleaned.is_empty() || cleaned.eq_ignore_ascii_case("unknown") {
         None
     } else {
@@ -515,8 +561,64 @@ endobj
 
     #[test]
     fn decodes_utf16_pdf_hex_string() {
-        let decoded = decode_pdf_string("<FEFF00420061006500670075006E>");
+        let decoded = decode_pdf_string(b"<FEFF00420061006500670075006E>");
         assert_eq!(decoded.as_deref(), Some("Baegun"));
+    }
+
+    #[test]
+    fn decodes_pdf_text_whatever_its_encoding() {
+        let cases: [(&[u8], &str); 8] = [
+            // UTF-16 with escapes, as macOS and LaTeX write it, and as raw bytes.
+            (br"(\376\377\000B\000a\000e\000g\000u\000n)", "Baegun"),
+            (b"(\xfe\xff\0B\0a\0e\0g\0u\0n)", "Baegun"),
+            (b"(\xfe\xff\x30\x4b\x30\x6a)", "\u{304b}\u{306a}"),
+            (b"<FEFF00420061006500670075006E>", "Baegun"),
+            // UTF-8, with and without a byte order mark.
+            (b"(\xef\xbb\xbfZ\xc3\xbcrich)", "Z\u{fc}rich"),
+            (b"(Z\xc3\xbcrich)", "Z\u{fc}rich"),
+            // PDFDocEncoding.
+            (
+                br"(Z\374rich \205 it\220s)",
+                "Z\u{fc}rich \u{2013} it\u{2019}s",
+            ),
+            (b"<5AFC72696368>", "Z\u{fc}rich"),
+        ];
+
+        for (raw, title) in cases {
+            let pdf = [b"%PDF-1.4\n<< /Title ", raw, b" >>\n"].concat();
+            let metadata = extract_pdf_metadata(&pdf);
+            assert_eq!(metadata.title.as_deref(), Some(title), "for {raw:?}");
+        }
+    }
+
+    #[test]
+    fn bookmarks_do_not_name_the_book() {
+        let pdf = b"%PDF-1.4
+3 0 obj << /Title (Chapter One) /Parent 2 0 R >> endobj
+9 0 obj << /Title (Draft) /Author (Cal Newport) >> endobj
+trailer << /Root 1 0 R /Info 9 0 R >>
+9 0 obj << /Title (Deep Work) /Author (Cal Newport) >> endobj
+trailer << /Root 1 0 R /Info 9 0 R /Prev 42 >>";
+        let metadata = extract_pdf_metadata(pdf);
+        assert_eq!(metadata.title.as_deref(), Some("Deep Work"));
+        assert_eq!(metadata.author.as_deref(), Some("Cal Newport"));
+
+        // Object 5 is in a compressed stream, so the title comes from the XMP data.
+        let pdf = b"%PDF-1.5
+3 0 obj << /Title (Chapter One) /Parent 2 0 R >> endobj
+<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">Deep Work</rdf:li></rdf:Alt></dc:title>
+7 0 obj << /Type /XRef /Info 5 0 R >> stream";
+        assert_eq!(
+            extract_pdf_metadata(pdf).title.as_deref(),
+            Some("Deep Work")
+        );
+    }
+
+    #[test]
+    fn control_characters_do_not_reach_the_epub() {
+        let metadata = extract_pdf_metadata(b"<< /Title (Deep\0Work\x07) /Author (\0) >>");
+        assert_eq!(metadata.title.as_deref(), Some("Deep Work"));
+        assert_eq!(metadata.author, None);
     }
 
     #[test]
