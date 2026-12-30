@@ -74,7 +74,7 @@ fn converts_cached_ocr_fixture_to_epub() {
     assert!(entry_names.contains(&"META-INF/container.xml".to_string()));
     assert!(entry_names.contains(&"OEBPS/content.opf".to_string()));
     assert!(entry_names.contains(&"OEBPS/nav.xhtml".to_string()));
-    assert!(entry_names.contains(&"OEBPS/text/cover.xhtml".to_string()));
+    assert!(!entry_names.contains(&"OEBPS/text/cover.xhtml".to_string()));
     assert!(entry_names.contains(&"OEBPS/styles/book.css".to_string()));
     assert!(entry_names
         .iter()
@@ -99,9 +99,8 @@ fn converts_cached_ocr_fixture_to_epub() {
     let content_opf = read_zip_entry(&mut archive, "OEBPS/content.opf");
     assert!(content_opf.contains("properties=\"cover-image\""));
     assert!(content_opf.contains("href=\"images/img-cover.png\""));
-
-    let cover = read_zip_entry(&mut archive, "OEBPS/text/cover.xhtml");
-    assert!(cover.contains("../images/img-cover.png"));
+    assert!(!content_opf.contains("href=\"text/cover.xhtml\""));
+    assert!(!content_opf.contains("idref=\"cover\""));
 }
 
 #[test]
@@ -134,9 +133,15 @@ fn disabled_body_images_still_uses_first_page_image_as_cover() {
     let chapter_one = read_zip_entry(&mut archive, &chapter_one_path);
     assert!(!chapter_one.contains("../images/"));
 
+    let names = zip_entry_names(&mut archive);
+    assert!(names.contains(&"OEBPS/text/cover.xhtml".to_string()));
+    let cover = read_zip_entry(&mut archive, "OEBPS/text/cover.xhtml");
+    assert!(cover.contains("../images/img-cover.png"));
+
     let content_opf = read_zip_entry(&mut archive, "OEBPS/content.opf");
     assert!(content_opf.contains("properties=\"cover-image\""));
     assert!(content_opf.contains("href=\"images/img-cover.png\""));
+    assert!(content_opf.contains("href=\"text/cover.xhtml\""));
 }
 
 #[test]
