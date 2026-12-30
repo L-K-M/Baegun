@@ -121,11 +121,16 @@ fn resolve_language(
 
 fn extract_pdf_metadata(pdf_bytes: &[u8]) -> BookMetadata {
     let pdf_text = String::from_utf8_lossy(pdf_bytes);
-    let info = find_pdf_info_dictionary(pdf_bytes);
+    let strings: &[u8] = if is_encrypted(pdf_bytes) {
+        &[]
+    } else {
+        pdf_bytes
+    };
+    let info = find_pdf_info_dictionary(strings);
     let mut metadata = BookMetadata {
         title: find_pdf_string(info, "Title").or_else(|| find_xml_text(&pdf_text, "dc:title")),
         author: find_pdf_string(info, "Author").or_else(|| find_xml_text(&pdf_text, "dc:creator")),
-        language: find_pdf_string(pdf_bytes, "Lang")
+        language: find_pdf_string(strings, "Lang")
             .or_else(|| find_xml_text(&pdf_text, "dc:language")),
         publisher: find_pdf_string(info, "Publisher")
             .or_else(|| find_xml_text(&pdf_text, "dc:publisher")),
@@ -303,6 +308,13 @@ fn is_cover_noise(line: &str) -> bool {
         || lower.contains("https://")
 }
 
+/// Such a file opens without a password if it only forbids printing or copying,
+/// but its strings are scrambled all the same. The XMP data can still be readable.
+fn is_encrypted(pdf_bytes: &[u8]) -> bool {
+    regex::bytes::Regex::new(r"(?-u)/Encrypt\s*(?:\d+\s+\d+\s+R\b|<<)")
+        .is_ok_and(|regex| regex.is_match(pdf_bytes))
+}
+
 /// The dictionary with the title and author of the document. Every bookmark has a
 /// title too, so a search through the whole file could end at the first chapter.
 ///
@@ -327,13 +339,34 @@ fn find_pdf_info_dictionary(pdf_bytes: &[u8]) -> &[u8] {
 /// Looks in the bytes rather than in text: the strings are often UTF-16, which
 /// does not survive a conversion to UTF-8.
 fn find_pdf_string(pdf_bytes: &[u8], key: &str) -> Option<String> {
-    let pattern = format!(
-        r"(?s-u)/{}\s*(\((?:\\.|[^\\)])*\)|<[^>]+>)",
-        regex::escape(key)
-    );
+    let pattern = format!(r"(?-u)/{}\s*([(<])", regex::escape(key));
     let regex = regex::bytes::Regex::new(&pattern).ok()?;
-    let captures = regex.captures(pdf_bytes)?;
-    decode_pdf_string(captures.get(1)?.as_bytes()).and_then(|value| clean_metadata_value(&value))
+    let start = regex.captures(pdf_bytes)?.get(1)?.start();
+    decode_pdf_string(pdf_string_at(&pdf_bytes[start..])?)
+        .and_then(|value| clean_metadata_value(&value))
+}
+
+/// The string that `bytes` begins with, including its delimiters. Parentheses in
+/// a literal string need no backslash as long as they come in pairs.
+fn pdf_string_at(bytes: &[u8]) -> Option<&[u8]> {
+    if bytes.first() == Some(&b'<') {
+        let end = bytes.iter().position(|byte| *byte == b'>')?;
+        return Some(&bytes[..=end]);
+    }
+
+    let mut depth = 0_usize;
+    let mut is_escaped = false;
+    for (index, byte) in bytes.iter().enumerate() {
+        match byte {
+            _ if is_escaped => is_escaped = false,
+            b'\\' => is_escaped = true,
+            b'(' => depth += 1,
+            b')' if depth == 1 => return Some(&bytes[..=index]),
+            b')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    None
 }
 
 fn decode_pdf_string(raw: &[u8]) -> Option<String> {
@@ -567,7 +600,7 @@ endobj
 
     #[test]
     fn decodes_pdf_text_whatever_its_encoding() {
-        let cases: [(&[u8], &str); 8] = [
+        let cases: [(&[u8], &str); 10] = [
             // UTF-16 with escapes, as macOS and LaTeX write it, and as raw bytes.
             (br"(\376\377\000B\000a\000e\000g\000u\000n)", "Baegun"),
             (b"(\xfe\xff\0B\0a\0e\0g\0u\0n)", "Baegun"),
@@ -582,6 +615,9 @@ endobj
                 "Z\u{fc}rich \u{2013} it\u{2019}s",
             ),
             (b"<5AFC72696368>", "Z\u{fc}rich"),
+            // Parentheses need no backslash as long as they come in pairs.
+            (b"(Deep Work (2nd edition))", "Deep Work (2nd edition)"),
+            (br"(Deep Work \(2nd edition\))", "Deep Work (2nd edition)"),
         ];
 
         for (raw, title) in cases {
@@ -612,6 +648,18 @@ trailer << /Root 1 0 R /Info 9 0 R /Prev 42 >>";
             extract_pdf_metadata(pdf).title.as_deref(),
             Some("Deep Work")
         );
+    }
+
+    #[test]
+    fn scrambled_strings_of_an_encrypted_pdf_are_left_out() {
+        let pdf = b"%PDF-1.6
+1 0 obj << /Type /Catalog /Lang (\x8f\x1b\xe2) >> endobj
+9 0 obj << /Title (\xd1\x07\xae\x93\x5a) /Author (\x9e\x41) >> endobj
+trailer << /Root 1 0 R /Info 9 0 R /Encrypt 8 0 R >>";
+        let metadata = extract_pdf_metadata(pdf);
+        assert_eq!(metadata.title, None);
+        assert_eq!(metadata.author, None);
+        assert_eq!(metadata.language, None);
     }
 
     #[test]
