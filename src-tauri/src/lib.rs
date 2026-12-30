@@ -1,4 +1,5 @@
 mod commands;
+mod ipc_policy;
 mod system_colors;
 mod updates;
 

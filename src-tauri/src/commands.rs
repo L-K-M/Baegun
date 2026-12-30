@@ -24,13 +24,8 @@ pub struct ConvertRequest {
     pub extract_footer: Option<bool>,
     pub include_images: Option<bool>,
     pub comic_mode: Option<bool>,
-    pub cache_dir: Option<String>,
-    pub no_cache: Option<bool>,
     pub validate: Option<bool>,
-    pub epubcheck_bin: Option<String>,
-    pub keep_remote_file: Option<bool>,
     pub fail_on_warn: Option<bool>,
-    pub debug_dir: Option<String>,
     pub quiet: Option<bool>,
     pub verbose: Option<bool>,
 }
@@ -62,11 +57,10 @@ pub async fn convert_book(
     app: tauri::AppHandle,
     request: ConvertRequest,
 ) -> Result<ConvertResponse, String> {
-    let input_path = PathBuf::from(request.input_path.clone());
-    let output_path = request
-        .output_path
-        .map(PathBuf::from)
-        .unwrap_or_else(|| input_path.with_extension("epub"));
+    let (input_path, output_path) = crate::ipc_policy::validate_conversion_paths(
+        &PathBuf::from(&request.input_path),
+        request.output_path.as_deref().map(Path::new),
+    )?;
 
     let api_key = request
         .api_key
@@ -82,15 +76,12 @@ pub async fn convert_book(
 
     let comic_mode = request.comic_mode.unwrap_or(false);
 
-    let cache_dir = match request.cache_dir.as_deref().map(str::trim) {
-        Some(cache_dir) if !cache_dir.is_empty() => PathBuf::from(cache_dir),
-        _ => app
-            .path()
-            .app_cache_dir()
-            .map_err(|error| format!("Failed resolving app cache directory: {error}"))?,
-    };
+    let cache_dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|error| format!("Failed resolving app cache directory: {error}"))?;
 
-    let epubcheck_bin = resolve_epubcheck_bin(&app, request.epubcheck_bin.as_deref());
+    let epubcheck_bin = resolve_epubcheck_bin(&app);
 
     let cfg = ConvertConfig {
         input_pdf: input_path,
@@ -109,12 +100,12 @@ pub async fn convert_book(
         include_images: request.include_images.unwrap_or(true) || comic_mode,
         comic_mode,
         cache_dir,
-        no_cache: request.no_cache.unwrap_or(false),
+        no_cache: false,
         validate: request.validate.unwrap_or(false),
         epubcheck_bin,
-        keep_remote_file: request.keep_remote_file.unwrap_or(false),
+        keep_remote_file: false,
         fail_on_warn: request.fail_on_warn.unwrap_or(false),
-        debug_dir: request.debug_dir.map(PathBuf::from),
+        debug_dir: None,
         quiet: request.quiet.unwrap_or(true),
         verbose: request.verbose.unwrap_or(false),
     };
@@ -177,40 +168,55 @@ pub fn get_system_colors() -> Result<crate::system_colors::SystemColors, String>
     Ok(crate::system_colors::get_system_colors())
 }
 
-fn resolve_epubcheck_bin(app: &tauri::AppHandle, requested: Option<&str>) -> String {
-    let command = requested
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
-        .or_else(|| {
-            env::var("EPUBCHECK_BIN")
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-        })
-        .unwrap_or_else(|| String::from("epubcheck"));
-
-    if path_like_command(&command) {
-        return command;
-    }
-
-    find_command(app, &command)
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or(command)
+fn resolve_epubcheck_bin(app: &tauri::AppHandle) -> String {
+    let env_override = env::var("EPUBCHECK_BIN")
+        .ok()
+        .filter(|value| !value.trim().is_empty());
+    let path_var = env::var_os("PATH");
+    let resource_dir = app.path().resource_dir().ok();
+    resolve_epubcheck_bin_for(
+        env_override.as_deref(),
+        resource_dir.as_deref(),
+        path_var.as_deref(),
+    )
 }
 
-fn find_command(app: &tauri::AppHandle, command: &str) -> Option<PathBuf> {
+fn resolve_epubcheck_bin_for(
+    env_override: Option<&str>,
+    resource_dir: Option<&Path>,
+    path_var: Option<&std::ffi::OsStr>,
+) -> String {
+    let command = env_override
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("epubcheck");
+
+    if path_like_command(command) {
+        return command.to_owned();
+    }
+
+    find_command(command, resource_dir, path_var)
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|| command.to_owned())
+}
+
+fn find_command(
+    command: &str,
+    resource_dir: Option<&Path>,
+    path_var: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
     let mut dirs = Vec::new();
     let mut seen = HashSet::new();
 
-    if let Some(path_var) = env::var_os("PATH") {
-        for dir in env::split_paths(&path_var) {
+    if let Some(path_var) = path_var {
+        for dir in env::split_paths(path_var) {
             push_unique_dir(&mut dirs, &mut seen, dir);
         }
     }
 
-    if let Ok(resource_dir) = app.path().resource_dir() {
+    if let Some(resource_dir) = resource_dir {
         push_unique_dir(&mut dirs, &mut seen, resource_dir.join("bin"));
-        push_unique_dir(&mut dirs, &mut seen, resource_dir);
+        push_unique_dir(&mut dirs, &mut seen, resource_dir.to_path_buf());
     }
 
     for dir in common_executable_dirs() {
@@ -277,5 +283,50 @@ fn command_names(command: &str) -> Vec<String> {
             }
         }
         names
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_epubcheck_bin_for;
+    use std::ffi::OsString;
+    use std::fs;
+    use std::path::PathBuf;
+
+    #[test]
+    fn environment_override_is_used_as_a_trusted_path() {
+        let resolved = resolve_epubcheck_bin_for(
+            Some("  /opt/custom/epubcheck  "),
+            None,
+            Some(&OsString::from("/nonexistent")),
+        );
+        assert_eq!(resolved, "/opt/custom/epubcheck");
+    }
+
+    #[test]
+    fn finds_epubcheck_on_path_and_in_resource_directory() {
+        let directory = tempfile::tempdir().expect("temporary directory should be created");
+        let fake = directory.path().join("epubcheck");
+        fs::write(&fake, b"#!/bin/sh\nexit 0\n").expect("fake validator should be written");
+
+        let path_var =
+            std::env::join_paths([directory.path()]).expect("path list should be joinable");
+        let from_path = resolve_epubcheck_bin_for(None, None, Some(&path_var));
+        assert_eq!(PathBuf::from(from_path), fake);
+
+        let path_var_other = std::env::join_paths([directory.path().join("empty")])
+            .expect("path list should be joinable");
+        let from_resources =
+            resolve_epubcheck_bin_for(None, Some(directory.path()), Some(&path_var_other));
+        assert_eq!(PathBuf::from(from_resources), fake);
+    }
+
+    #[test]
+    fn missing_epubcheck_falls_back_to_command_name() {
+        let directory = tempfile::tempdir().expect("temporary directory should be created");
+        let empty_path =
+            std::env::join_paths([directory.path()]).expect("path list should be joinable");
+        let resolved = resolve_epubcheck_bin_for(None, None, Some(&empty_path));
+        assert_eq!(resolved, "epubcheck");
     }
 }
