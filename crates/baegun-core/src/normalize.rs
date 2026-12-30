@@ -91,6 +91,11 @@ pub fn normalize_to_rendered_book(
         .or_else(|| chapters.first().map(|chapter| chapter.title.clone()))
         .unwrap_or_else(|| sanitize_file_stem(source_pdf));
 
+    let page_progression_direction = if is_rtl_language(&language) {
+        PageProgressionDirection::RightToLeft
+    } else {
+        PageProgressionDirection::LeftToRight
+    };
     Ok(RenderedBook {
         title,
         author: cfg.author.clone().or_else(|| metadata.author.clone()),
@@ -103,7 +108,7 @@ pub fn normalize_to_rendered_book(
         images: extracted_images.images,
         cover_image: extracted_images.cover_image,
         fixed_layout: false,
-        page_progression_direction: PageProgressionDirection::LeftToRight,
+        page_progression_direction,
     })
 }
 
@@ -158,6 +163,11 @@ fn normalize_comic_to_rendered_book(
         .or_else(|| metadata.title.clone())
         .unwrap_or_else(|| sanitize_file_stem(source_pdf));
 
+    let page_progression_direction = if is_rtl_language(&language) {
+        PageProgressionDirection::RightToLeft
+    } else {
+        PageProgressionDirection::LeftToRight
+    };
     Ok(RenderedBook {
         title,
         author: cfg.author.clone().or_else(|| metadata.author.clone()),
@@ -170,7 +180,7 @@ fn normalize_comic_to_rendered_book(
         images: extracted_images.images,
         cover_image: extracted_images.cover_image,
         fixed_layout: false,
-        page_progression_direction: PageProgressionDirection::LeftToRight,
+        page_progression_direction,
     })
 }
 
@@ -781,11 +791,28 @@ fn add_heading_anchors(input: String) -> String {
         .to_string()
 }
 
+fn is_rtl_language(language: &str) -> bool {
+    let primary = language
+        .split(['-', '_'])
+        .next()
+        .unwrap_or(language)
+        .to_ascii_lowercase();
+    matches!(
+        primary.as_str(),
+        "ar" | "he" | "fa" | "ur" | "ps" | "sd" | "ug" | "yi" | "dv" | "ckb" | "prs"
+    )
+}
+
 fn wrap_xhtml_document(title: &str, language: &str, body_html: &str) -> String {
     let escaped_title = xml_escape(title);
     let escaped_lang = xml_escape(language);
+    let content = if is_rtl_language(language) {
+        format!("<div dir=\"rtl\">\n{body_html}\n</div>")
+    } else {
+        body_html.to_owned()
+    };
     format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"{escaped_lang}\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <title>{escaped_title}</title>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"../styles/book.css\" />\n  </head>\n  <body class=\"chapter\">\n{body_html}\n  </body>\n</html>\n"
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"{escaped_lang}\" lang=\"{escaped_lang}\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <title>{escaped_title}</title>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"../styles/book.css\" />\n  </head>\n  <body class=\"chapter\">\n{content}\n  </body>\n</html>\n"
     )
 }
 
@@ -795,7 +822,7 @@ fn render_comic_page_xhtml(title: &str, language: &str, image_src: &str) -> Stri
     let escaped_src = xml_escape(image_src);
 
     format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"{escaped_lang}\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <title>{escaped_title}</title>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"../styles/book.css\" />\n  </head>\n  <body class=\"chapter comic-page\">\n    <div class=\"comic-frame\">\n      <img src=\"{escaped_src}\" alt=\"{escaped_title}\" />\n    </div>\n  </body>\n</html>\n"
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"{escaped_lang}\" lang=\"{escaped_lang}\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <title>{escaped_title}</title>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"../styles/book.css\" />\n  </head>\n  <body class=\"chapter comic-page\">\n    <div class=\"comic-frame\">\n      <img src=\"{escaped_src}\" alt=\"{escaped_title}\" />\n    </div>\n  </body>\n</html>\n"
     )
 }
 
@@ -909,12 +936,29 @@ fn xml_escape(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_ocr_image_base64, make_xhtml_compatible, render_markdown_to_html,
+        decode_ocr_image_base64, is_rtl_language, make_xhtml_compatible, render_markdown_to_html,
         replace_table_placeholders, resolve_comic_page_image_path, split_into_chapters,
+        wrap_xhtml_document,
     };
     use crate::models::{OcrPage, OcrTable, TableFormat};
     use serde_json::json;
     use std::collections::HashMap;
+
+    #[test]
+    fn rtl_languages_set_direction_and_lang_attributes() {
+        assert!(is_rtl_language("ar"));
+        assert!(is_rtl_language("ar-EG"));
+        assert!(is_rtl_language("he"));
+        assert!(!is_rtl_language("ja"));
+        assert!(!is_rtl_language("en"));
+
+        let arabic = wrap_xhtml_document("Title", "ar", "<p>text</p>");
+        assert!(arabic.contains("xml:lang=\"ar\" lang=\"ar\""));
+        assert!(arabic.contains("<body class=\"chapter\">\n<div dir=\"rtl\">"));
+        let english = wrap_xhtml_document("Title", "en", "<p>text</p>");
+        assert!(english.contains("xml:lang=\"en\" lang=\"en\""));
+        assert!(!english.contains("dir=\"rtl\""));
+    }
 
     #[test]
     fn split_uses_h1_boundaries() {

@@ -20,6 +20,7 @@ No Python runtime or Tk GUI remains in the main architecture.
 - PDF content is uploaded to Mistral OCR when cache is missed.
 - CBZ content is converted locally without Mistral, OCR, extraction, or cache use.
 - OCR payloads are cached under `.baegun-cache` by default.
+- The book stylesheet respects reader fonts, size and dark mode, hyphenates by language, wraps wide tables, and sets RTL spine/content direction for right-to-left languages; XHTML carries both `xml:lang` and `lang`.
 - Use `--no-cache` for sensitive documents.
 - Uploaded OCR files are deleted by default unless `--keep-remote-file` is set.
 - Input and output paths that identify the same filesystem file are rejected before cache or network work, before temporary-file creation, and immediately before publication, including noncanonical, symlink, and hard-link aliases where supported.

@@ -816,7 +816,8 @@ fn render_page_xhtml(
     height: u32,
 ) -> String {
     format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html class=\"fixed-layout\" xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"{}\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <meta name=\"viewport\" content=\"width={width}, height={height}\" />\n    <title>{}</title>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"../styles/book.css\" />\n  </head>\n  <body class=\"comic-page\">\n    <div class=\"comic-frame\">\n      <img src=\"../images/{}\" alt=\"{}\" />\n    </div>\n  </body>\n</html>\n",
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html class=\"fixed-layout\" xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"{}\" lang=\"{}\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <meta name=\"viewport\" content=\"width={width}, height={height}\" />\n    <title>{}</title>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"../styles/book.css\" />\n  </head>\n  <body class=\"comic-page\">\n    <div class=\"comic-frame\">\n      <img src=\"../images/{}\" alt=\"{}\" />\n    </div>\n  </body>\n</html>\n",
+        xml_escape(language),
         xml_escape(language),
         xml_escape(title),
         xml_escape(image_name),
@@ -1061,5 +1062,11 @@ mod tests {
         crc.update(kind);
         crc.update(data);
         output.extend_from_slice(&crc.finalize().to_be_bytes());
+    }
+
+    #[test]
+    fn fixed_layout_page_declares_language_attribute() {
+        let page = super::render_page_xhtml("Page 1", "ja", "page-0001.png", 100, 200);
+        assert!(page.contains("xml:lang=\"ja\" lang=\"ja\""));
     }
 }
