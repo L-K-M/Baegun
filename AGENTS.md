@@ -20,7 +20,7 @@ No Python runtime or Tk GUI remains in the main architecture.
 - PDF content is uploaded to Mistral OCR when cache is missed.
 - CBZ content is converted locally without Mistral, OCR, extraction, or cache use.
 - OCR payloads are cached under `.baegun-cache` by default.
-- Adjacent OCR tables with the same header row are merged across page breaks, dropping repeated header/overlapping rows and keeping only new trailing rows.
+- A table that ends one OCR page and a table that starts the next are merged when their leading `<th>` header rows match (or their first row matches when there is no `<th>`); repeated header rows are dropped from the continuation while every data row is kept, even duplicates. Tables on the same page or separated by other content are never merged.
 - Use `--no-cache` for sensitive documents.
 - Uploaded OCR files are deleted by default unless `--keep-remote-file` is set.
 - Input and output paths that identify the same filesystem file are rejected before cache or network work, before temporary-file creation, and immediately before publication, including noncanonical, symlink, and hard-link aliases where supported.
