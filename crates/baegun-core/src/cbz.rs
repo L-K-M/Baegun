@@ -629,6 +629,23 @@ fn parse_comic_info(bytes: &[u8]) -> Result<ComicInfo> {
     let right_to_left =
         get("Manga").is_some_and(|value| value.trim().eq_ignore_ascii_case("YesAndRightToLeft"));
 
+    let subjects = get("Genre")
+        .map(|genre| {
+            genre
+                .split([',', ';'])
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let year = get("Year").filter(|value| {
+        value.len() == 4 && value.chars().all(|character| character.is_ascii_digit())
+    });
+    let isbn = get("GTIN")
+        .or_else(|| get("ISBN"))
+        .and_then(|value| crate::metadata::normalize_isbn(&value));
+
     Ok(ComicInfo {
         metadata: BookMetadata {
             title: get("Title"),
@@ -636,7 +653,11 @@ fn parse_comic_info(bytes: &[u8]) -> Result<ComicInfo> {
             language: get("LanguageISO"),
             publisher: get("Publisher"),
             description: get("Summary"),
-            subjects: Vec::new(),
+            subjects,
+            series: get("Series"),
+            series_index: get("Number").or_else(|| get("Volume")),
+            year,
+            isbn,
         },
         right_to_left,
         pages,
@@ -795,6 +816,10 @@ fn render_book(
         publisher,
         description,
         subjects: metadata.subjects,
+        series: metadata.series,
+        series_index: metadata.series_index,
+        year: metadata.year,
+        isbn: metadata.isbn,
         source_hash,
         chapters,
         images,
@@ -951,12 +976,17 @@ mod tests {
 
     #[test]
     fn comic_info_parses_metadata_direction_and_cover() {
-        let xml = br#"<ComicInfo><Title>A &amp; B</Title><Writer>A Writer</Writer><Publisher>A Press</Publisher><Summary><![CDATA[One < two]]></Summary><LanguageISO>ja</LanguageISO><Manga>YesAndRightToLeft</Manga><Pages><Page Image="0" Type="Story"/><Page Image="1" Type="FrontCover"/></Pages></ComicInfo>"#;
+        let xml = br#"<ComicInfo><Title>A &amp; B</Title><Series>A Series</Series><Number>3</Number><Volume>2</Volume><Year>2012</Year><Writer>A Writer</Writer><Publisher>A Press</Publisher><Summary><![CDATA[One < two]]></Summary><Genre>Drama, School</Genre><GTIN>978-0-306-40615-7</GTIN><LanguageISO>ja</LanguageISO><Manga>YesAndRightToLeft</Manga><Pages><Page Image="0" Type="Story"/><Page Image="1" Type="FrontCover"/></Pages></ComicInfo>"#;
         let parsed = parse_comic_info(xml).expect("ComicInfo should parse");
         assert_eq!(parsed.metadata.title.as_deref(), Some("A & B"));
         assert_eq!(parsed.metadata.author.as_deref(), Some("A Writer"));
         assert_eq!(parsed.metadata.description.as_deref(), Some("One < two"));
         assert_eq!(parsed.metadata.language.as_deref(), Some("ja"));
+        assert_eq!(parsed.metadata.series.as_deref(), Some("A Series"));
+        assert_eq!(parsed.metadata.series_index.as_deref(), Some("3"));
+        assert_eq!(parsed.metadata.year.as_deref(), Some("2012"));
+        assert_eq!(parsed.metadata.subjects, vec!["Drama", "School"]);
+        assert_eq!(parsed.metadata.isbn.as_deref(), Some("9780306406157"));
         assert!(parsed.right_to_left);
         assert!(parsed.pages[1].front_cover);
     }

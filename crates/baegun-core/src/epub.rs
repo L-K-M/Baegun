@@ -176,11 +176,21 @@ fn build_content_opf(book: &RenderedBook) -> String {
         ));
     }
 
-    let author_meta = book
-        .author
-        .as_ref()
-        .map(|author| format!("    <dc:creator>{}</dc:creator>\n", xml_escape(author)))
+    let title_meta = build_title_metadata(&book.title);
+    let author_meta = build_author_metadata(book.author.as_deref());
+    let isbn_meta = book
+        .isbn
+        .as_deref()
+        .and_then(crate::metadata::normalize_isbn)
+        .map(|isbn| {
+            format!(
+                "    <dc:identifier id=\"isbn\">urn:isbn:{}</dc:identifier>\n",
+                xml_escape(&isbn)
+            )
+        })
         .unwrap_or_default();
+    let date_meta = build_date_metadata(book.year.as_deref());
+    let series_meta = build_series_metadata(book.series.as_deref(), book.series_index.as_deref());
     let publisher_meta = book
         .publisher
         .as_ref()
@@ -235,21 +245,163 @@ fn build_content_opf(book: &RenderedBook) -> String {
     };
 
     format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<package xmlns=\"http://www.idpf.org/2007/opf\" unique-identifier=\"bookid\" version=\"3.0\"{}>\n  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n    <dc:identifier id=\"bookid\">urn:sha256:{}</dc:identifier>\n    <dc:title>{}</dc:title>\n{}    <dc:language>{}</dc:language>\n{}{}{}{}{}  </metadata>\n  <manifest>\n{}  </manifest>\n  <spine{}>\n{}  </spine>\n</package>\n",
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<package xmlns=\"http://www.idpf.org/2007/opf\" unique-identifier=\"bookid\" version=\"3.0\"{}>\n  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n    <dc:identifier id=\"bookid\">urn:sha256:{}</dc:identifier>\n{}{}    <dc:language>{}</dc:language>\n{}{}{}{}{}{}{}{}  </metadata>\n  <manifest>\n{}  </manifest>\n  <spine{}>\n{}  </spine>\n</package>\n",
         package_prefix,
         xml_escape(&book.source_hash),
-        xml_escape(&book.title),
-        author_meta,
+        title_meta,
+        isbn_meta,
         xml_escape(&book.language),
+        author_meta,
         publisher_meta,
         description_meta,
         subject_meta,
+        date_meta,
+        series_meta,
         modified_meta,
         rendition_meta,
         manifest,
         spine_direction,
         spine,
     )
+}
+
+fn build_title_metadata(title: &str) -> String {
+    let (main, subtitle) = split_title(title);
+    let mut metadata = format!(
+        "    <dc:title id=\"title\">{}</dc:title>\n    <meta refines=\"#title\" property=\"title-type\">main</meta>\n",
+        xml_escape(main)
+    );
+    if let Some(subtitle) = subtitle {
+        metadata.push_str(&format!(
+            "    <dc:title id=\"subtitle\">{}</dc:title>\n    <meta refines=\"#subtitle\" property=\"title-type\">subtitle</meta>\n",
+            xml_escape(subtitle)
+        ));
+    }
+    metadata
+}
+
+fn build_author_metadata(author: Option<&str>) -> String {
+    let authors = split_authors(author);
+    let multiple = authors.len() > 1;
+    let mut metadata = String::new();
+    for (index, name) in authors.iter().enumerate() {
+        let id = if multiple {
+            format!("creator-{}", index + 1)
+        } else {
+            String::from("creator")
+        };
+        metadata.push_str(&format!(
+            "    <dc:creator id=\"{}\">{}</dc:creator>\n",
+            id,
+            xml_escape(name)
+        ));
+        if let Some(sort_name) = author_sort_name(name) {
+            metadata.push_str(&format!(
+                "    <meta refines=\"#{id}\" property=\"file-as\">{}</meta>\n",
+                xml_escape(&sort_name)
+            ));
+        }
+    }
+    metadata
+}
+
+fn build_date_metadata(year: Option<&str>) -> String {
+    let Some(year) = year.map(str::trim).filter(|value| {
+        value.len() == 4 && value.chars().all(|character| character.is_ascii_digit())
+    }) else {
+        return String::new();
+    };
+    format!("    <dc:date>{}</dc:date>\n", xml_escape(year))
+}
+
+fn build_series_metadata(series: Option<&str>, index: Option<&str>) -> String {
+    let Some(series) = series.map(str::trim).filter(|value| !value.is_empty()) else {
+        return String::new();
+    };
+    let mut metadata = format!(
+        "    <meta property=\"belongs-to-collection\" id=\"series\">{}</meta>\n    <meta refines=\"#series\" property=\"collection-type\">series</meta>\n",
+        xml_escape(series)
+    );
+    if let Some(index) = index.map(str::trim).filter(|value| !value.is_empty()) {
+        metadata.push_str(&format!(
+            "    <meta refines=\"#series\" property=\"group-position\">{}</meta>\n",
+            xml_escape(index)
+        ));
+    }
+    metadata
+}
+
+fn split_title(title: &str) -> (&str, Option<&str>) {
+    let trimmed = title.trim();
+    if let Some((main, subtitle)) = trimmed.split_once(": ") {
+        let main = main.trim();
+        let subtitle = subtitle.trim();
+        if !main.is_empty() && !subtitle.is_empty() {
+            return (main, Some(subtitle));
+        }
+    }
+    (trimmed, None)
+}
+
+fn split_authors(author: Option<&str>) -> Vec<String> {
+    let Some(author) = author.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Vec::new();
+    };
+
+    let semicolon_parts = author
+        .split(';')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>();
+    if semicolon_parts.len() > 1 {
+        return semicolon_parts.into_iter().map(str::to_owned).collect();
+    }
+
+    let comma_parts = author
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>();
+    if comma_parts.len() > 1
+        && comma_parts
+            .iter()
+            .all(|part| part.split_whitespace().count() >= 2)
+    {
+        return comma_parts.into_iter().map(str::to_owned).collect();
+    }
+
+    vec![author.to_owned()]
+}
+
+fn author_sort_name(name: &str) -> Option<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.contains(',') {
+        return None;
+    }
+
+    let mut parts = trimmed.split_whitespace().collect::<Vec<_>>();
+    if parts.len() < 2 {
+        return None;
+    }
+
+    let last = parts.pop()?;
+    let mut sort_name = last.to_owned();
+    while let Some(previous) = parts.last() {
+        if matches!(
+            previous.to_lowercase().as_str(),
+            "van" | "von" | "de" | "del" | "da" | "di" | "la" | "le" | "der" | "den" | "du"
+        ) {
+            sort_name = format!("{previous} {sort_name}");
+            parts.pop();
+        } else {
+            break;
+        }
+    }
+
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!("{sort_name}, {}", parts.join(" ")))
 }
 
 fn current_utc_timestamp() -> String {
@@ -378,6 +530,10 @@ mod tests {
             publisher: None,
             description: None,
             subjects: Vec::new(),
+            series: None,
+            series_index: None,
+            year: None,
+            isbn: None,
             source_hash: "abc123".to_string(),
             chapters: vec![RenderedChapter {
                 id: "chapter-001".to_string(),
@@ -391,6 +547,42 @@ mod tests {
             fixed_layout: false,
             page_progression_direction: PageProgressionDirection::LeftToRight,
         }
+    }
+
+    #[test]
+    fn content_opf_emits_creators_subtitle_series_date_and_isbn() {
+        let mut book = sample_book();
+        book.title = "Quiet Lanes: Measuring Traffic".to_string();
+        book.author = Some("M. Oduya, L. Petrescu".to_string());
+        book.series = Some("Lane Studies".to_string());
+        book.series_index = Some("2".to_string());
+        book.year = Some("2012".to_string());
+        book.isbn = Some("9780306406157".to_string());
+
+        let opf = build_content_opf(&book);
+        assert!(opf.contains("<dc:title id=\"title\">Quiet Lanes</dc:title>"));
+        assert!(opf.contains("<dc:title id=\"subtitle\">Measuring Traffic</dc:title>"));
+        assert!(opf.contains("<dc:creator id=\"creator-1\">M. Oduya</dc:creator>"));
+        assert!(opf.contains("<meta refines=\"#creator-1\" property=\"file-as\">Oduya, M.</meta>"));
+        assert!(opf.contains("<dc:creator id=\"creator-2\">L. Petrescu</dc:creator>"));
+        assert!(
+            opf.contains("<meta refines=\"#creator-2\" property=\"file-as\">Petrescu, L.</meta>")
+        );
+        assert!(opf.contains(
+            "<meta property=\"belongs-to-collection\" id=\"series\">Lane Studies</meta>"
+        ));
+        assert!(opf.contains("<meta refines=\"#series\" property=\"group-position\">2</meta>"));
+        assert!(opf.contains("<dc:date>2012</dc:date>"));
+        assert!(opf.contains("<dc:identifier id=\"isbn\">urn:isbn:9780306406157</dc:identifier>"));
+    }
+
+    #[test]
+    fn content_opf_keeps_inverted_author_whole() {
+        let mut book = sample_book();
+        book.author = Some("Carroll, Lewis".to_string());
+        let opf = build_content_opf(&book);
+        assert!(opf.contains("<dc:creator id=\"creator\">Carroll, Lewis</dc:creator>"));
+        assert!(!opf.contains("creator-2"));
     }
 
     #[test]
