@@ -6,6 +6,7 @@ export interface ConversionJob {
   status: JobStatus;
   outputPath?: string;
   message?: string;
+  result?: ConvertResponse;
 }
 
 export interface ConvertRequest {
