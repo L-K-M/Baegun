@@ -456,11 +456,16 @@
 
       try {
         const result = await TauriService.convertBook(request);
+        const cleanupSuffix =
+          result.cleanup_messages.length > 0 ? `; ${result.cleanup_messages.join(' ')}` : '';
         updateJob(job.id, {
           status: 'done',
           outputPath: result.output_path,
-          message: `pages=${result.pages_processed}, chapters=${result.chapters}`
+          message: `pages=${result.pages_processed}, chapters=${result.chapters}${cleanupSuffix}`
         });
+        if (result.cleanup_messages.length > 0) {
+          notifications.add(result.cleanup_messages.join(' '), 'error');
+        }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         updateJob(job.id, {

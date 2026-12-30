@@ -39,6 +39,7 @@ export interface ConvertResponse {
   chapters: number;
   images: number;
   cache_hit: boolean;
+  cleanup_messages: string[];
   validation_warnings: number;
   validation_errors: number;
 }

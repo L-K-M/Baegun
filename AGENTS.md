@@ -21,7 +21,7 @@ No Python runtime or Tk GUI remains in the main architecture.
 - CBZ content is converted locally without Mistral, OCR, extraction, or cache use.
 - OCR payloads are cached under `.baegun-cache` by default.
 - Use `--no-cache` for sensitive documents.
-- Uploaded OCR files are deleted by default unless `--keep-remote-file` is set.
+- Uploaded OCR files request owner-only visibility and a one-hour expiry, and are deleted by default unless `--keep-remote-file` is set. Deletion confirmation is checked, failures are reported as warnings, and pending file IDs are retried on a later online conversion.
 - Input and output paths that identify the same filesystem file are rejected before cache or network work, before temporary-file creation, and immediately before publication, including noncanonical, symlink, and hard-link aliases where supported.
 - EPUB output is staged in a securely created temporary file in the destination directory, optionally validated there, and atomically replaces the destination only after success on supported Unix and Windows platforms.
 - Packaging, validation, and atomic-publication errors preserve an existing destination and clean up the temporary output.

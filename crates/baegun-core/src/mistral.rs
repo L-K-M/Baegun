@@ -1,5 +1,8 @@
 use crate::errors::{BaegunError, Result};
-use crate::models::{BookMetadata, ConvertConfig, MistralOcrResponse};
+use crate::models::{
+    BookMetadata, ConvertConfig, MistralOcrResponse, RemoteCleanup, RemoteCleanupStatus,
+};
+use crate::remote;
 use reqwest::blocking::{multipart, Client};
 use reqwest::StatusCode;
 use serde::Deserialize;
@@ -11,6 +14,15 @@ const FILES_API_URL: &str = "https://api.mistral.ai/v1/files";
 const OCR_API_URL: &str = "https://api.mistral.ai/v1/ocr";
 const CHAT_API_URL: &str = "https://api.mistral.ai/v1/chat/completions";
 const METADATA_MODEL: &str = "mistral-small-latest";
+const UPLOAD_EXPIRY_HOURS: &str = "1";
+const UPLOAD_VISIBILITY: &str = "user";
+const DELETE_MAX_ATTEMPTS: u32 = 3;
+const PENDING_RETRIES_PER_RUN: usize = 5;
+
+pub(crate) struct OcrOutcome {
+    pub payload: MistralOcrResponse,
+    pub cleanup: RemoteCleanup,
+}
 
 #[derive(Debug, Deserialize)]
 struct UploadFileResponse {
@@ -32,11 +44,11 @@ struct ChatMessage {
     content: String,
 }
 
-pub fn run_mistral_ocr(
+pub(crate) fn run_mistral_ocr(
     cfg: &ConvertConfig,
     pdf_bytes: &[u8],
     source_filename: &str,
-) -> Result<MistralOcrResponse> {
+) -> Result<OcrOutcome> {
     let api_key = cfg.api_key.as_deref().ok_or_else(|| {
         BaegunError::bad_args("Missing API key. Pass --api-key or set MISTRAL_API_KEY.")
     })?;
@@ -46,14 +58,62 @@ pub fn run_mistral_ocr(
         .build()
         .map_err(|error| BaegunError::api(format!("Failed creating HTTP client: {error}")))?;
 
-    let file_id = upload_pdf(&client, api_key, pdf_bytes, source_filename)?;
-    let ocr_result = perform_ocr_with_retries(&client, api_key, cfg, &file_id);
-
+    let mut pending_messages = Vec::new();
     if !cfg.keep_remote_file {
-        let _ = delete_remote_file(&client, api_key, &file_id);
+        retry_pending_cleanup(&client, api_key, &cfg.cache_dir, &mut pending_messages);
     }
 
-    ocr_result
+    let file_id = match upload_pdf(&client, api_key, pdf_bytes, source_filename) {
+        Ok(file_id) => file_id,
+        Err(error) => return Err(append_cleanup_messages(error, &pending_messages)),
+    };
+    let ocr_result = perform_ocr_with_retries(&client, api_key, cfg, &file_id);
+
+    let cleanup = if cfg.keep_remote_file {
+        RemoteCleanup {
+            status: RemoteCleanupStatus::Kept,
+            file_id: Some(file_id.clone()),
+            messages: pending_messages,
+        }
+    } else {
+        let mut messages = pending_messages;
+        let status = match delete_remote_file_with_retries(&client, api_key, &file_id) {
+            Ok(()) => RemoteCleanupStatus::Deleted,
+            Err(error) => {
+                let message = format!(
+                    "The uploaded PDF (file {file_id}) could not be deleted from the online service: {} It was requested with owner-only visibility and a one-hour expiry, and Baegun will try to delete it again on the next online conversion.",
+                    error.message.trim_end_matches('.')
+                );
+                messages.push(message);
+                if let Err(store_error) = remote::record_pending_cleanup(&cfg.cache_dir, &file_id) {
+                    messages.push(format!(
+                        "The pending deletion could not be saved for a later retry: {}",
+                        store_error.message
+                    ));
+                }
+                RemoteCleanupStatus::Failed
+            }
+        };
+        RemoteCleanup {
+            status,
+            file_id: Some(file_id.clone()),
+            messages,
+        }
+    };
+    match ocr_result {
+        Ok(payload) => Ok(OcrOutcome { payload, cleanup }),
+        Err(error) => Err(append_cleanup_messages(error, &cleanup.messages)),
+    }
+}
+
+fn append_cleanup_messages(mut error: BaegunError, messages: &[String]) -> BaegunError {
+    if !messages.is_empty() {
+        for message in messages {
+            error.message.push('\n');
+            error.message.push_str(message);
+        }
+    }
+    error
 }
 
 pub(crate) fn generate_book_metadata(
@@ -136,6 +196,8 @@ fn upload_pdf(
 
     let form = multipart::Form::new()
         .text("purpose", "ocr")
+        .text("expiry", UPLOAD_EXPIRY_HOURS)
+        .text("visibility", UPLOAD_VISIBILITY)
         .part("file", part);
 
     let response = client
@@ -159,6 +221,11 @@ fn upload_pdf(
             "Failed parsing Mistral file upload response: {error}"
         ))
     })?;
+    if !remote::is_valid_remote_file_id(&upload.id) {
+        return Err(BaegunError::api(
+            "The online service returned an invalid uploaded file identifier.",
+        ));
+    }
 
     Ok(upload.id)
 }
@@ -238,21 +305,117 @@ fn perform_ocr_with_retries(
     }
 }
 
-fn delete_remote_file(client: &Client, api_key: &str, file_id: &str) -> Result<()> {
+fn delete_remote_file_with_retries(client: &Client, api_key: &str, file_id: &str) -> Result<()> {
+    let mut attempt = 0_u32;
+    loop {
+        attempt += 1;
+        match delete_remote_file_once(client, api_key, file_id) {
+            Ok(()) => return Ok(()),
+            Err((retryable, error)) => {
+                if !retryable || attempt >= DELETE_MAX_ATTEMPTS {
+                    return Err(error);
+                }
+                thread::sleep(Duration::from_millis(250 * u64::from(attempt)));
+            }
+        }
+    }
+}
+
+fn delete_remote_file_once(
+    client: &Client,
+    api_key: &str,
+    file_id: &str,
+) -> std::result::Result<(), (bool, BaegunError)> {
+    if !remote::is_valid_remote_file_id(file_id) {
+        return Err((
+            false,
+            BaegunError::api("The online service returned an invalid file identifier."),
+        ));
+    }
+
     let response = client
         .delete(format!("{FILES_API_URL}/{file_id}"))
         .bearer_auth(api_key)
         .send()
-        .map_err(|error| BaegunError::api(format!("Failed deleting remote OCR file: {error}")))?;
+        .map_err(|error| {
+            (
+                true,
+                BaegunError::api(format!("Failed deleting remote OCR file: {error}")),
+            )
+        })?;
 
-    if !response.status().is_success() {
-        return Err(BaegunError::api(format!(
-            "Mistral remote file cleanup failed ({})",
-            response.status()
-        )));
+    let status = response.status();
+    if status == StatusCode::NOT_FOUND {
+        return Ok(());
+    }
+    if !status.is_success() {
+        let body = response.text().unwrap_or_default();
+        return Err((
+            is_retryable_status(status),
+            BaegunError::api(format!(
+                "Mistral remote file cleanup failed ({status}): {}",
+                decode_api_error_message(&body)
+            )),
+        ));
     }
 
+    let body = response.text().map_err(|error| {
+        (
+            true,
+            BaegunError::api(format!(
+                "Failed reading remote file cleanup response: {error}"
+            )),
+        )
+    })?;
+    if !delete_response_confirmed(&body) {
+        return Err((
+            false,
+            BaegunError::api(
+                "The online service answered the delete request but did not confirm deletion.",
+            ),
+        ));
+    }
     Ok(())
+}
+
+fn delete_response_confirmed(body: &str) -> bool {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|value| value.get("deleted").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+fn retry_pending_cleanup(
+    client: &Client,
+    api_key: &str,
+    cache_dir: &std::path::Path,
+    messages: &mut Vec<String>,
+) {
+    let pending = remote::load_pending_cleanup(cache_dir);
+    if pending.is_empty() {
+        return;
+    }
+
+    let mut remaining = Vec::new();
+    let mut attempted = 0_usize;
+    for file_id in pending {
+        if attempted >= PENDING_RETRIES_PER_RUN {
+            remaining.push(file_id);
+            continue;
+        }
+        attempted += 1;
+        match delete_remote_file_with_retries(client, api_key, &file_id) {
+            Ok(()) => {}
+            Err(error) => {
+                messages.push(format!(
+                    "A previously uploaded PDF (file {file_id}) still could not be deleted from the online service: {} The upload was requested with a one-hour expiry.",
+                    error.message.trim_end_matches('.')
+                ));
+                remaining.push(file_id);
+            }
+        }
+    }
+    let _ = remote::save_pending_cleanup(cache_dir, &remaining);
 }
 
 fn ocr_metadata_sample(ocr_payload: &MistralOcrResponse) -> String {
@@ -388,7 +551,7 @@ fn decode_api_error_message(body: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_generated_metadata;
+    use super::{delete_response_confirmed, parse_generated_metadata};
 
     #[test]
     fn parses_generated_metadata_json() {
@@ -403,5 +566,17 @@ mod tests {
         assert_eq!(metadata.author.as_deref(), Some("Generated Author"));
         assert_eq!(metadata.description.as_deref(), Some("Short description"));
         assert_eq!(metadata.subjects, vec!["fiction", "history"]);
+    }
+
+    #[test]
+    fn confirms_remote_deletion_only_when_service_reports_deleted_true() {
+        assert!(delete_response_confirmed(
+            r#"{"id":"file-1","object":"file","deleted":true}"#
+        ));
+        assert!(!delete_response_confirmed(
+            r#"{"id":"file-1","object":"file","deleted":false}"#
+        ));
+        assert!(!delete_response_confirmed("{}"));
+        assert!(!delete_response_confirmed("not json"));
     }
 }

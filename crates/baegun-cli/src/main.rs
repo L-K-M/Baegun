@@ -392,6 +392,9 @@ fn run_single_conversion(cfg: &ConvertConfig) -> Result<ConvertSummary, BaegunEr
                 validation.passed, validation.warnings, validation.errors
             );
         }
+        for message in &summary.remote_cleanup.messages {
+            eprintln!("Warning: {message}");
+        }
     }
 
     Ok(summary)
