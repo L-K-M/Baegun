@@ -425,7 +425,7 @@ fn converts_cbz_to_fixed_layout_epub_without_ocr() {
     )));
     assert!(opf.contains("<meta property=\"rendition:layout\">pre-paginated</meta>"));
     assert!(opf.contains("<meta property=\"rendition:orientation\">auto</meta>"));
-    assert!(opf.contains("<meta property=\"rendition:spread\">none</meta>"));
+    assert!(opf.contains("<meta property=\"rendition:spread\">auto</meta>"));
     assert!(opf.contains("page-progression-direction=\"rtl\""));
     assert!(opf.contains(
         "href=\"images/page-0002.png\" media-type=\"image/png\" properties=\"cover-image\""
