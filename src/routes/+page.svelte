@@ -648,12 +648,6 @@
   />
 
   {#if !isWindowShaded}
-    {#if $notifications.length > 0}
-      <div class="notice-dock">
-        <Notification notifications={$notifications} ondismiss={(id) => notifications.remove(id)} />
-      </div>
-    {/if}
-
     <UpdateNotice />
 
     {#if errorMessage}
@@ -709,6 +703,12 @@
           </DataTable>
         </div>
       </section>
+
+      {#if $notifications.length > 0}
+        <div class="notice-dock">
+          <Notification notifications={$notifications} ondismiss={(id) => notifications.remove(id)} />
+        </div>
+      {/if}
 
       <section class="settings-panel">
         <div class="settings-row">
@@ -836,10 +836,10 @@
   }
 
   .notice-dock {
+    flex: 0 0 auto;
     display: flex;
     flex-direction: column;
     gap: 4px;
-    padding: 8px 8px 0;
   }
 
   .notice-dock :global(.notification) {
