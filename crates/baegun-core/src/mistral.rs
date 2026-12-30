@@ -22,6 +22,7 @@ const PENDING_RETRIES_PER_RUN: usize = 5;
 pub(crate) struct OcrOutcome {
     pub payload: MistralOcrResponse,
     pub cleanup: RemoteCleanup,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -63,30 +64,34 @@ pub(crate) fn run_mistral_ocr(
         retry_pending_cleanup(&client, api_key, &cfg.cache_dir, &mut pending_messages);
     }
 
-    let file_id = match upload_pdf(&client, api_key, pdf_bytes, source_filename) {
+    let file_id = match upload_pdf(
+        &client,
+        api_key,
+        pdf_bytes,
+        source_filename,
+        cfg.keep_remote_file,
+    ) {
         Ok(file_id) => file_id,
         Err(error) => return Err(append_cleanup_messages(error, &pending_messages)),
     };
     let ocr_result = perform_ocr_with_retries(&client, api_key, cfg, &file_id);
 
+    let mut warnings = pending_messages;
     let cleanup = if cfg.keep_remote_file {
         RemoteCleanup {
             status: RemoteCleanupStatus::Kept,
             file_id: Some(file_id.clone()),
-            messages: pending_messages,
         }
     } else {
-        let mut messages = pending_messages;
         let status = match delete_remote_file_with_retries(&client, api_key, &file_id) {
             Ok(()) => RemoteCleanupStatus::Deleted,
             Err(error) => {
-                let message = format!(
-                    "The uploaded PDF (file {file_id}) could not be deleted from the online service: {} It was requested with owner-only visibility and a one-hour expiry, and Baegun will try to delete it again on the next online conversion.",
+                warnings.push(format!(
+                    "The uploaded PDF is still on the service and expires about one hour after upload; Baegun will try to delete it again on the next online conversion. File id: {file_id}. Details: {}",
                     error.message.trim_end_matches('.')
-                );
-                messages.push(message);
+                ));
                 if let Err(store_error) = remote::record_pending_cleanup(&cfg.cache_dir, &file_id) {
-                    messages.push(format!(
+                    warnings.push(format!(
                         "The pending deletion could not be saved for a later retry: {}",
                         store_error.message
                     ));
@@ -97,12 +102,15 @@ pub(crate) fn run_mistral_ocr(
         RemoteCleanup {
             status,
             file_id: Some(file_id.clone()),
-            messages,
         }
     };
     match ocr_result {
-        Ok(payload) => Ok(OcrOutcome { payload, cleanup }),
-        Err(error) => Err(append_cleanup_messages(error, &cleanup.messages)),
+        Ok(payload) => Ok(OcrOutcome {
+            payload,
+            cleanup,
+            warnings,
+        }),
+        Err(error) => Err(append_cleanup_messages(error, &warnings)),
     }
 }
 
@@ -183,22 +191,31 @@ pub(crate) fn generate_book_metadata(
     parse_generated_metadata(content)
 }
 
+fn upload_form_fields(keep_remote_file: bool) -> Vec<(&'static str, &'static str)> {
+    let mut fields = vec![("purpose", "ocr"), ("visibility", UPLOAD_VISIBILITY)];
+    if !keep_remote_file {
+        fields.push(("expiry", UPLOAD_EXPIRY_HOURS));
+    }
+    fields
+}
+
 fn upload_pdf(
     client: &Client,
     api_key: &str,
     pdf_bytes: &[u8],
     source_filename: &str,
+    keep_remote_file: bool,
 ) -> Result<String> {
     let part = multipart::Part::bytes(pdf_bytes.to_vec())
         .file_name(source_filename.to_owned())
         .mime_str("application/pdf")
         .map_err(|error| BaegunError::api(format!("Failed preparing PDF upload body: {error}")))?;
 
-    let form = multipart::Form::new()
-        .text("purpose", "ocr")
-        .text("expiry", UPLOAD_EXPIRY_HOURS)
-        .text("visibility", UPLOAD_VISIBILITY)
-        .part("file", part);
+    let mut form = multipart::Form::new();
+    for (name, value) in upload_form_fields(keep_remote_file) {
+        form = form.text(name, value);
+    }
+    let form = form.part("file", part);
 
     let response = client
         .post(FILES_API_URL)
@@ -408,7 +425,7 @@ fn retry_pending_cleanup(
             Ok(()) => {}
             Err(error) => {
                 messages.push(format!(
-                    "A previously uploaded PDF (file {file_id}) still could not be deleted from the online service: {} The upload was requested with a one-hour expiry.",
+                    "A previously uploaded PDF is still on the service and expires about one hour after upload; Baegun will try to delete it again on the next online conversion. File id: {file_id}. Details: {}",
                     error.message.trim_end_matches('.')
                 ));
                 remaining.push(file_id);

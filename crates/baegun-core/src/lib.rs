@@ -158,7 +158,7 @@ where
     );
 
     let cache_key = cache::compute_cache_key(cfg, &pdf_bytes);
-    let (ocr_payload, cache_hit, remote_cleanup) =
+    let (ocr_payload, cache_hit, remote_cleanup, warnings) =
         if let Some(cached) = cache::load_cached_ocr(cfg, &cache_key)? {
             emit_progress(
                 &mut on_progress,
@@ -168,7 +168,7 @@ where
                 "Using cached OCR payload",
                 Some(true),
             );
-            (cached, true, RemoteCleanup::default())
+            (cached, true, RemoteCleanup::default(), Vec::new())
         } else {
             let source_filename = cfg
                 .input_pdf
@@ -187,7 +187,7 @@ where
 
             let outcome = mistral::run_mistral_ocr(cfg, &pdf_bytes, source_filename)?;
             cache::store_cached_ocr(cfg, &cache_key, &outcome.payload)?;
-            (outcome.payload, false, outcome.cleanup)
+            (outcome.payload, false, outcome.cleanup, outcome.warnings)
         };
 
     if let Some(debug_dir) = &cfg.debug_dir {
@@ -290,6 +290,7 @@ where
         chapters: rendered.chapters.len(),
         images: rendered.images.len(),
         cache_hit,
+        warnings,
         validation,
     };
 
@@ -364,6 +365,7 @@ where
         chapters: rendered.chapters.len(),
         images: rendered.images.len(),
         cache_hit: false,
+        warnings: Vec::new(),
         validation,
     };
     emit_progress(

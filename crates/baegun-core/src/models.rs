@@ -200,8 +200,6 @@ pub enum RemoteCleanupStatus {
 pub struct RemoteCleanup {
     pub status: RemoteCleanupStatus,
     pub file_id: Option<String>,
-    #[serde(default)]
-    pub messages: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -212,6 +210,7 @@ pub struct ConvertSummary {
     pub chapters: usize,
     pub images: usize,
     pub cache_hit: bool,
+    pub warnings: Vec<String>,
     pub validation: Option<ValidationResult>,
 }
 
