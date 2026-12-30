@@ -49,7 +49,7 @@ pub fn normalize_to_rendered_book(
         }
     }
 
-    let full_markdown = page_markdown.join("\n\n");
+    let full_markdown = merge_continued_tables(page_markdown.join("\n\n"));
     let chapter_drafts = split_into_chapters(&full_markdown);
 
     if chapter_drafts.is_empty() {
@@ -260,6 +260,136 @@ fn decode_ocr_image_base64(encoded: &str) -> std::result::Result<Vec<u8>, base64
     } else {
         BASE64.decode(payload)
     }
+}
+
+fn merge_continued_tables(markdown: String) -> String {
+    let Ok(table_re) = Regex::new(r"(?is)<table(?:\s[^>]*)?>.*?</table>") else {
+        return markdown;
+    };
+    let mut output = String::with_capacity(markdown.len());
+    let mut cursor = 0_usize;
+    let mut pending_table: Option<String> = None;
+    let mut pending_prefix = String::new();
+
+    for table_match in table_re.find_iter(&markdown) {
+        let start = table_match.start();
+        let end = table_match.end();
+        let gap = &markdown[cursor..start];
+        let raw_table = table_match.as_str();
+
+        if let Some(previous) = pending_table.take() {
+            if let Some((markers, merged)) = gap_markers_for_merge(gap).and_then(|markers| {
+                merge_table_html(&previous, raw_table).map(|merged| (markers, merged))
+            }) {
+                if !markers.is_empty() {
+                    if !pending_prefix.is_empty() {
+                        pending_prefix.push_str("\n\n");
+                    }
+                    pending_prefix.push_str(&markers);
+                }
+                pending_table = Some(merged);
+                cursor = end;
+                continue;
+            }
+            output.push_str(&pending_prefix);
+            pending_prefix.clear();
+            output.push_str(&previous);
+            output.push_str(gap);
+        } else {
+            output.push_str(&pending_prefix);
+            pending_prefix.clear();
+            output.push_str(gap);
+        }
+
+        pending_table = Some(raw_table.to_owned());
+        cursor = end;
+    }
+
+    if let Some(previous) = pending_table {
+        output.push_str(&pending_prefix);
+        output.push_str(&previous);
+    }
+    output.push_str(&markdown[cursor..]);
+    output
+}
+
+/// Returns preserved page-break marker markup when `gap` contains only
+/// whitespace and page-break markers, or `None` when it contains other content.
+fn gap_markers_for_merge(gap: &str) -> Option<String> {
+    let Ok(marker_re) = Regex::new(r#"(?is)<span\b[^>]*\bepub:type="pagebreak"[^>]*>\s*</span>"#)
+    else {
+        return None;
+    };
+    let mut markers = String::new();
+    for marker in marker_re.find_iter(gap) {
+        if !markers.is_empty() {
+            markers.push_str("\n\n");
+        }
+        markers.push_str(marker.as_str());
+    }
+    let remaining = marker_re.replace_all(gap, "");
+    remaining.trim().is_empty().then_some(markers)
+}
+
+fn merge_table_html(first: &str, second: &str) -> Option<String> {
+    let first_rows = table_rows(first);
+    let second_rows = table_rows(second);
+    if first_rows.len() < 2 || second_rows.len() < 2 {
+        return None;
+    }
+    if normalize_table_row(&first_rows[0]) != normalize_table_row(&second_rows[0]) {
+        return None;
+    }
+
+    let first_body = &first_rows[1..];
+    let second_body = &second_rows[1..];
+    let first_normalized = first_body
+        .iter()
+        .map(|row| normalize_table_row(row))
+        .collect::<Vec<_>>();
+    let second_normalized = second_body
+        .iter()
+        .map(|row| normalize_table_row(row))
+        .collect::<Vec<_>>();
+    let max_overlap = first_body.len().min(second_body.len());
+    let overlap = (1..=max_overlap)
+        .rev()
+        .find(|overlap| {
+            first_normalized[first_normalized.len() - overlap..] == second_normalized[..*overlap]
+        })
+        .unwrap_or(0);
+
+    let extra_rows = &second_body[overlap..];
+    if extra_rows.is_empty() {
+        return Some(first.to_owned());
+    }
+
+    let lower = first.to_ascii_lowercase();
+    let insert_at = lower.rfind("</tbody").or_else(|| lower.rfind("</table"))?;
+    let mut merged = String::with_capacity(first.len() + second.len());
+    merged.push_str(&first[..insert_at]);
+    for row in extra_rows {
+        merged.push_str(row);
+    }
+    merged.push_str(&first[insert_at..]);
+    Some(merged)
+}
+
+fn table_rows(table: &str) -> Vec<String> {
+    let Ok(row_re) = Regex::new(r"(?is)<tr(?:\s[^>]*)?>.*?</tr>") else {
+        return Vec::new();
+    };
+    row_re
+        .find_iter(table)
+        .map(|row| row.as_str().to_owned())
+        .collect()
+}
+
+fn normalize_table_row(row: &str) -> String {
+    row.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 fn strip_header_footer(mut markdown: String, header: Option<&str>, footer: Option<&str>) -> String {
@@ -909,12 +1039,55 @@ fn xml_escape(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_ocr_image_base64, make_xhtml_compatible, render_markdown_to_html,
-        replace_table_placeholders, resolve_comic_page_image_path, split_into_chapters,
+        decode_ocr_image_base64, make_xhtml_compatible, merge_continued_tables,
+        render_markdown_to_html, replace_table_placeholders, resolve_comic_page_image_path,
+        split_into_chapters,
     };
     use crate::models::{OcrPage, OcrTable, TableFormat};
     use serde_json::json;
     use std::collections::HashMap;
+
+    #[test]
+    fn continued_table_merges_repeated_header_and_overlapping_rows() {
+        let first = "<table><tr><th>Nr.</th><th>Zweck</th></tr><tr><td>1</td><td>A</td></tr><tr><td>2</td><td>B</td></tr></table>";
+        let second = "<table><tr><th>Nr.</th><th>Zweck</th></tr><tr><td>1</td><td>A</td></tr><tr><td>2</td><td>B</td></tr><tr><td><b>Summe</b></td><td>3</td></tr></table>";
+        let markdown = format!("{first}\n\n{second}");
+        let merged = merge_continued_tables(markdown);
+        assert_eq!(merged.matches("<table").count(), 1);
+        assert_eq!(merged.matches(">1<").count(), 1);
+        assert_eq!(merged.matches(">2<").count(), 1);
+        assert_eq!(merged.matches("Summe").count(), 1);
+        assert!(merged.contains("<tr><td><b>Summe</b></td><td>3</td></tr></table>"));
+    }
+
+    #[test]
+    fn continued_table_merges_new_rows_and_keeps_page_markers() {
+        let first = "<table><tr><th>Nr.</th></tr><tr><td>1</td></tr></table>";
+        let second = "<table><tr><th>Nr.</th></tr><tr><td>2</td></tr></table>";
+        let marker = "<span epub:type=\"pagebreak\" id=\"page-002\" title=\"2\"></span>";
+        let markdown = format!("{first}\n\n{marker}\n\n{second}");
+        let merged = merge_continued_tables(markdown);
+        assert_eq!(merged.matches("<table").count(), 1);
+        assert!(merged.contains("<td>1</td></tr><tr><td>2</td></tr>"));
+        assert!(merged.contains("<td>1</td>"));
+        assert!(merged.contains("<td>2</td>"));
+        assert!(merged.contains(marker));
+    }
+
+    #[test]
+    fn tables_with_different_headers_or_text_between_stay_separate() {
+        let first = "<table><tr><th>A</th></tr><tr><td>1</td></tr></table>";
+        let different = "<table><tr><th>B</th></tr><tr><td>2</td></tr></table>";
+        let markdown = format!("{first}\n\n{different}");
+        let kept = merge_continued_tables(markdown);
+        assert_eq!(kept.matches("<table").count(), 2);
+
+        let same = "<table><tr><th>A</th></tr><tr><td>2</td></tr></table>";
+        let with_text = format!("{first}\n\nTable 2: Notes\n\n{same}");
+        let kept_text = merge_continued_tables(with_text);
+        assert_eq!(kept_text.matches("<table").count(), 2);
+        assert!(kept_text.contains("Table 2: Notes"));
+    }
 
     #[test]
     fn split_uses_h1_boundaries() {
