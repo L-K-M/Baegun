@@ -1,5 +1,5 @@
 use crate::errors::{BaegunError, Result};
-use crate::math::render_math;
+use crate::math::{escape_currency_dollars, render_math};
 use crate::models::{
     BookMetadata, ConvertConfig, ImageAsset, MistralOcrResponse, OcrPage, OcrTable,
     PageProgressionDirection, RenderedBook, RenderedChapter, TableFormat,
@@ -645,6 +645,7 @@ fn join_lines_trimmed(lines: &[&str]) -> String {
 }
 
 fn render_markdown_to_html(markdown: &str) -> String {
+    let markdown = escape_currency_dollars(markdown);
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_STRIKETHROUGH);
@@ -652,7 +653,7 @@ fn render_markdown_to_html(markdown: &str) -> String {
     options.insert(Options::ENABLE_TASKLISTS);
     options.insert(Options::ENABLE_MATH);
 
-    let parser = Parser::new_ext(markdown, options).map(|event| match event {
+    let parser = Parser::new_ext(&markdown, options).map(|event| match event {
         Event::InlineMath(tex) => Event::InlineHtml(CowStr::from(render_math(&tex, false))),
         Event::DisplayMath(tex) => Event::InlineHtml(CowStr::from(render_math(&tex, true))),
         other => other,
@@ -1031,6 +1032,17 @@ mod tests {
         assert!(rendered.contains("<mfrac>"));
         assert!(!rendered.contains("$"));
         assert!(!rendered.contains("<mi>frac</mi>"));
+    }
+
+    #[test]
+    fn renders_currency_as_text_and_formulas_after_it_as_math() {
+        let rendered = render_markdown_to_html(
+            "Between $4,000 and $6,000 were spent. An area of 20 m$^{2}$ and H$_{2}$O.",
+        );
+        assert!(rendered.contains("Between $4,000 and $6,000 were spent."));
+        assert!(rendered.contains("20 m<sup>2</sup>"));
+        assert!(rendered.contains("H<sub>2</sub>O"));
+        assert!(!rendered.contains("<math"));
     }
 
     #[test]

@@ -10,6 +10,156 @@ static SIMPLE_SCRIPT_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid simple script regex")
 });
 
+/// Escapes dollar signs that introduce currency amounts so Markdown does not pair
+/// them with a later formula as math.
+///
+/// A dollar followed by a number is money when the text before the next dollar
+/// contains ordinary words or punctuation rather than TeX syntax, or when no closing
+/// dollar follows. Escaped dollars, code spans and `$$...$$` blocks are left alone.
+pub(crate) fn escape_currency_dollars(markdown: &str) -> String {
+    let mut output = String::with_capacity(markdown.len());
+    let mut in_fence = false;
+    let mut in_display_math = false;
+    for line in markdown.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        let is_fence = trimmed.starts_with("```") || trimmed.starts_with("~~~");
+        if is_fence {
+            in_fence = !in_fence;
+            output.push_str(line);
+            continue;
+        }
+        if in_fence {
+            output.push_str(line);
+            continue;
+        }
+        output.push_str(&escape_currency_line(line, &mut in_display_math));
+    }
+    output
+}
+
+fn escape_currency_line(line: &str, in_display_math: &mut bool) -> String {
+    let chars = line.chars().collect::<Vec<_>>();
+    let mut output = String::with_capacity(line.len());
+    let mut index = 0_usize;
+    let mut in_code = false;
+    let mut backslashes = 0_usize;
+
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '`' && backslashes % 2 == 0 {
+            in_code = !in_code;
+            output.push(ch);
+            index += 1;
+            backslashes = 0;
+            continue;
+        }
+        if ch == '$' && !in_code && backslashes % 2 == 0 {
+            if chars.get(index + 1) == Some(&'$') {
+                output.push('$');
+                output.push('$');
+                *in_display_math = !*in_display_math;
+                index += 2;
+                backslashes = 0;
+                continue;
+            }
+            if *in_display_math {
+                output.push('$');
+                index += 1;
+                backslashes = 0;
+                continue;
+            }
+            if chars.get(index + 1).is_some_and(char::is_ascii_digit)
+                && should_escape_currency(&chars, index)
+            {
+                output.push('\\');
+                output.push('$');
+                index += 1;
+                backslashes = 0;
+                continue;
+            }
+            output.push('$');
+            index += 1;
+            backslashes = 0;
+            continue;
+        }
+        output.push(ch);
+        if ch == '\\' {
+            backslashes += 1;
+        } else {
+            backslashes = 0;
+        }
+        index += 1;
+    }
+    output
+}
+
+fn should_escape_currency(chars: &[char], dollar_index: usize) -> bool {
+    let mut next_dollar = None;
+    let mut backslashes = 0_usize;
+    let mut index = dollar_index + 1;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '$' && backslashes % 2 == 0 {
+            next_dollar = Some(index);
+            break;
+        }
+        if ch == '\\' {
+            backslashes += 1;
+        } else {
+            backslashes = 0;
+        }
+        index += 1;
+    }
+
+    let inner = match next_dollar {
+        Some(end) => &chars[dollar_index + 1..end],
+        None => &chars[dollar_index + 1..],
+    };
+    if inner.iter().any(|ch| {
+        matches!(
+            ch,
+            '\\' | '^' | '_' | '{' | '}' | '=' | '+' | '*' | '/' | '<' | '>' | '|' | '&' | '-'
+        )
+    }) {
+        return false;
+    }
+
+    let mut pos = 0_usize;
+    while inner.get(pos).is_some_and(char::is_ascii_digit) {
+        pos += 1;
+    }
+    while inner.get(pos) == Some(&',') && inner.get(pos + 1).is_some_and(char::is_ascii_digit) {
+        pos += 2;
+        while inner.get(pos).is_some_and(char::is_ascii_digit) {
+            pos += 1;
+        }
+    }
+    if inner.get(pos) == Some(&'.') && inner.get(pos + 1).is_some_and(char::is_ascii_digit) {
+        pos += 2;
+        while inner.get(pos).is_some_and(char::is_ascii_digit) {
+            pos += 1;
+        }
+    }
+
+    if next_dollar.is_none() {
+        return true;
+    }
+    let rest = inner[pos..].iter().collect::<String>();
+    let trimmed = rest.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed
+        .chars()
+        .next()
+        .is_some_and(|ch| !ch.is_alphanumeric())
+    {
+        return true;
+    }
+    let letters = rest.chars().filter(|ch| ch.is_alphabetic()).count();
+    letters >= 2 || rest.contains(char::is_whitespace)
+}
+
 /// Renders one TeX math span as HTML/MathML.
 ///
 /// Simple superscripts and subscripts become ordinary `<sup>`/`<sub>` so every
@@ -35,8 +185,15 @@ pub(crate) fn render_math(tex: &str, display: bool) -> String {
     let mut parser = TexParser {
         chars: source.chars().collect(),
         pos: 0,
+        unsupported: false,
     };
     let body = parser.parse_sequence(None);
+    if parser.unsupported {
+        return format!(
+            "<code class=\"math-source\">{}</code>",
+            escape_xml(tex.trim())
+        );
+    }
     let body = if body.is_empty() {
         String::from("<mrow></mrow>")
     } else {
@@ -52,6 +209,7 @@ pub(crate) fn render_math(tex: &str, display: bool) -> String {
 struct TexParser {
     chars: Vec<char>,
     pos: usize,
+    unsupported: bool,
 }
 
 impl TexParser {
@@ -216,6 +374,15 @@ impl TexParser {
             }
         }
 
+        if name == "begin" {
+            let environment = self.read_raw_argument();
+            return self.parse_environment(environment.trim());
+        }
+        if name == "end" {
+            self.unsupported = true;
+            return String::new();
+        }
+
         match name.as_str() {
             "frac" | "dfrac" | "tfrac" => {
                 let numerator = self.parse_argument();
@@ -279,9 +446,107 @@ impl TexParser {
             _ => match symbol_for_command(&name) {
                 Some((symbol, true)) => format!("<mo>{}</mo>", escape_xml(symbol)),
                 Some((symbol, false)) => format!("<mi>{}</mi>", escape_xml(symbol)),
-                None => format!("<mi>{}</mi>", escape_xml(&name)),
+                None => {
+                    self.unsupported = true;
+                    String::new()
+                }
             },
         }
+    }
+
+    fn parse_environment(&mut self, environment: &str) -> String {
+        let supported = matches!(
+            environment,
+            "matrix" | "pmatrix" | "bmatrix" | "cases" | "aligned"
+        );
+        let Some(body) = self.read_environment_body(environment) else {
+            self.unsupported = true;
+            return String::new();
+        };
+        if !supported {
+            self.unsupported = true;
+            return String::new();
+        }
+
+        let rows = split_environment_rows(&body);
+        if rows.is_empty() {
+            self.unsupported = true;
+            return String::new();
+        }
+        let column_count = rows.iter().map(Vec::len).max().unwrap_or(0);
+
+        let mut table = String::from("<mtable");
+        if matches!(environment, "cases" | "aligned") {
+            table.push_str(" columnalign=\"left\"");
+        }
+        table.push('>');
+        for row in rows {
+            table.push_str("<mtr>");
+            for cell_index in 0..column_count {
+                let cell = row.get(cell_index).map(String::as_str).unwrap_or("");
+                table.push_str("<mtd>");
+                table.push_str(&self.parse_subformula(cell));
+                table.push_str("</mtd>");
+            }
+            table.push_str("</mtr>");
+        }
+        table.push_str("</mtable>");
+
+        match environment {
+            "pmatrix" => format!("<mrow><mo>(</mo>{table}<mo>)</mo></mrow>"),
+            "bmatrix" => format!("<mrow><mo>[</mo>{table}<mo>]</mo></mrow>"),
+            "cases" => format!("<mrow><mo>{{</mo>{table}</mrow>"),
+            _ => table,
+        }
+    }
+
+    fn parse_subformula(&mut self, source: &str) -> String {
+        let mut parser = TexParser {
+            chars: source.chars().collect(),
+            pos: 0,
+            unsupported: false,
+        };
+        let body = parser.parse_sequence(None);
+        if parser.unsupported {
+            self.unsupported = true;
+        }
+        if body.is_empty() {
+            String::from("<mrow></mrow>")
+        } else {
+            format!("<mrow>{body}</mrow>")
+        }
+    }
+
+    fn read_environment_body(&mut self, environment: &str) -> Option<String> {
+        let start = self.pos;
+        let mut index = self.pos;
+        while index < self.chars.len() {
+            if self.chars[index] == '\\'
+                && self.chars.get(index + 1) == Some(&'e')
+                && self.chars.get(index + 2) == Some(&'n')
+                && self.chars.get(index + 3) == Some(&'d')
+                && self.chars.get(index + 4) == Some(&'{')
+            {
+                let mut end_index = index + 5;
+                let mut end_name = String::new();
+                while end_index < self.chars.len() && self.chars[end_index] != '}' {
+                    end_name.push(self.chars[end_index]);
+                    end_index += 1;
+                }
+                if end_name.trim() == environment {
+                    let body = self.chars[start..index].iter().collect();
+                    self.pos = if end_index < self.chars.len() {
+                        end_index + 1
+                    } else {
+                        end_index
+                    };
+                    return Some(body);
+                }
+            }
+            index += 1;
+        }
+        self.pos = self.chars.len();
+        None
     }
 
     fn accent(&mut self, mark: &str) -> String {
@@ -342,6 +607,55 @@ impl TexParser {
             }
         }
     }
+}
+
+fn split_environment_rows(body: &str) -> Vec<Vec<String>> {
+    let chars = body.chars().collect::<Vec<_>>();
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut cell = String::new();
+    let mut brace_depth = 0_usize;
+    let mut index = 0_usize;
+
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '{' {
+            brace_depth += 1;
+            cell.push(ch);
+            index += 1;
+        } else if ch == '}' {
+            brace_depth = brace_depth.saturating_sub(1);
+            cell.push(ch);
+            index += 1;
+        } else if ch == '\\' && chars.get(index + 1) == Some(&'\\') && brace_depth == 0 {
+            row.push(cell.trim().to_owned());
+            cell.clear();
+            rows.push(row);
+            row = Vec::new();
+            index += 2;
+            if chars.get(index) == Some(&'[') {
+                while index < chars.len() && chars[index] != ']' {
+                    index += 1;
+                }
+                if index < chars.len() {
+                    index += 1;
+                }
+            }
+        } else if ch == '&' && brace_depth == 0 {
+            row.push(cell.trim().to_owned());
+            cell.clear();
+            index += 1;
+        } else {
+            cell.push(ch);
+            index += 1;
+        }
+    }
+
+    if !cell.trim().is_empty() || !row.is_empty() {
+        row.push(cell.trim().to_owned());
+        rows.push(row);
+    }
+    rows
 }
 
 fn render_operator(ch: char) -> String {
@@ -498,6 +812,48 @@ mod tests {
         assert!(comparison.contains(">km/h</mi>"));
         let body = comparison.split_once('>').expect("math body").1;
         assert!(!body.contains("\\mathrm"));
+    }
+
+    #[test]
+    fn escapes_currency_dollars_without_swallowing_formulas() {
+        let input = "Between $4,000 and $6,000 were spent. An area of 20 m$^{2}$ and $3.2\\,\\%$.";
+        let escaped = super::escape_currency_dollars(input);
+        assert!(escaped.contains("Between \\$4,000 and \\$6,000 were spent."));
+        assert!(escaped.contains("20 m$^{2}$"));
+        assert!(escaped.contains("$3.2\\,\\%$"));
+    }
+
+    #[test]
+    fn escapes_adjacent_prices() {
+        let escaped = super::escape_currency_dollars("Prices: $3.50, $4.00 and $12.");
+        assert_eq!(escaped, "Prices: \\$3.50, \\$4.00 and \\$12.");
+    }
+
+    #[test]
+    fn supports_matrix_environments_as_tables() {
+        for environment in ["matrix", "pmatrix", "bmatrix", "cases", "aligned"] {
+            let source =
+                format!("\\begin{{{environment}}} a & b \\\\ c & d \\end{{{environment}}}");
+            let rendered = render_math(&source, false);
+            assert!(rendered.contains("<mtable"), "{environment}: {rendered}");
+            assert!(rendered.contains("<mtr>"), "{environment}: {rendered}");
+            assert!(rendered.contains("<mtd>"), "{environment}: {rendered}");
+            let body = rendered.split_once('>').expect("math body").1;
+            assert!(!body.contains("begin"), "{environment}: {rendered}");
+            assert!(!body.contains("<mi>e</mi>"), "{environment}: {rendered}");
+        }
+    }
+
+    #[test]
+    fn unknown_commands_fall_back_to_readable_code_source() {
+        let rendered = render_math(r"\unknown{z}", false);
+        assert!(rendered.starts_with("<code class=\"math-source\">"));
+        assert!(rendered.contains("\\unknown{z}"));
+        assert!(!rendered.contains("<math"));
+
+        let rendered = render_math(r"\begin{weird} a & b \end{weird}", false);
+        assert!(rendered.starts_with("<code class=\"math-source\">"));
+        assert!(rendered.contains("begin{weird}"));
     }
 
     #[test]
