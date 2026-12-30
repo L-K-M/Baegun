@@ -163,8 +163,10 @@ fn infer_ocr_cover_metadata(
     source_stem: Option<&str>,
 ) -> BookMetadata {
     let lines = cover_candidate_lines(ocr_payload);
-    let mut title = infer_cover_title(&lines);
-    let author = infer_cover_author(&lines, title.as_deref());
+    let raw_title = infer_cover_title(&lines);
+    let author = infer_cover_author(&lines, raw_title.as_deref())
+        .map(|author| normalize_shouting_text(&author));
+    let mut title = raw_title.map(|title| normalize_shouting_text(&title));
     let is_letter = lines.iter().any(|line| is_salutation_line(&line.text))
         && lines
             .iter()
@@ -176,7 +178,9 @@ fn infer_ocr_cover_metadata(
     });
 
     if is_letter || title_is_author {
-        title = infer_letter_subject(&lines).or_else(|| source_stem.map(str::to_owned));
+        title = infer_letter_subject(&lines)
+            .map(|subject| normalize_shouting_text(&subject))
+            .or_else(|| source_stem.map(str::to_owned));
     }
 
     BookMetadata {
@@ -184,6 +188,64 @@ fn infer_ocr_cover_metadata(
         author,
         ..BookMetadata::default()
     }
+}
+
+const TITLE_SMALL_WORDS: [&str; 21] = [
+    "a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "into", "nor", "of", "on",
+    "or", "per", "the", "to", "und", "via", "von",
+];
+
+/// Converts an all-caps cover line with at least two words to title case while
+/// keeping short acronyms such as DNS, FBI, TV and USA intact.
+fn normalize_shouting_text(value: &str) -> String {
+    let has_letters = value.chars().any(|character| character.is_alphabetic());
+    let has_lowercase = value.chars().any(|character| character.is_lowercase());
+    if !has_letters || has_lowercase {
+        return value.to_owned();
+    }
+
+    let words = value.split_whitespace().collect::<Vec<_>>();
+    if words.len() < 2 {
+        return value.to_owned();
+    }
+
+    let normalized = words
+        .iter()
+        .enumerate()
+        .map(|(index, word)| {
+            let core = word.trim_matches(|character: char| !character.is_alphanumeric());
+            let lower = core.to_lowercase();
+            let is_acronym = core.chars().count() <= 3
+                && !TITLE_SMALL_WORDS.contains(&lower.as_str())
+                && core.chars().any(|character| character.is_uppercase());
+            if is_acronym {
+                return (*word).to_owned();
+            }
+            if index > 0 && index + 1 < words.len() && TITLE_SMALL_WORDS.contains(&lower.as_str()) {
+                return word.to_lowercase();
+            }
+            capitalize_word(word)
+        })
+        .collect::<Vec<_>>();
+    normalized.join(" ")
+}
+
+fn capitalize_word(word: &str) -> String {
+    let mut result = String::with_capacity(word.len());
+    let mut seen_letter = false;
+    for character in word.chars() {
+        if character.is_alphabetic() {
+            if !seen_letter {
+                result.extend(character.to_uppercase());
+                seen_letter = true;
+            } else {
+                result.extend(character.to_lowercase());
+            }
+        } else {
+            result.push(character);
+        }
+    }
+    result
 }
 
 fn infer_letter_subject(lines: &[CoverLine]) -> Option<String> {
@@ -994,9 +1056,9 @@ endobj
 
         assert_eq!(
             metadata.title.as_deref(),
-            Some("ALICE'S ADVENTURES IN WONDERLAND")
+            Some("Alice's Adventures in Wonderland")
         );
-        assert_eq!(metadata.author.as_deref(), Some("LEWIS CARROLL"));
+        assert_eq!(metadata.author.as_deref(), Some("Lewis Carroll"));
     }
 
     #[test]
@@ -1064,8 +1126,21 @@ endobj
             None,
         );
 
-        assert_eq!(metadata.title.as_deref(), Some("HOUSEHOLD COOKERY"));
+        assert_eq!(metadata.title.as_deref(), Some("Household Cookery"));
         assert_eq!(metadata.author, None);
+    }
+
+    #[test]
+    fn title_cases_shouting_cover_lines_but_keeps_acronyms() {
+        let metadata = infer_ocr_cover_metadata(
+            &ocr_payload("# THE FBI FILES OF USA TODAY\n\nBY LEWIS CARROLL"),
+            None,
+        );
+        assert_eq!(
+            metadata.title.as_deref(),
+            Some("The FBI Files of USA Today")
+        );
+        assert_eq!(metadata.author.as_deref(), Some("Lewis Carroll"));
     }
 
     #[test]
