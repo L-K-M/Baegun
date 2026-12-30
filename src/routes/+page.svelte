@@ -459,7 +459,7 @@
         const warnings = result.warnings ?? [];
         const warningSummary =
           warnings.length > 0
-            ? `; ${warnings.length} warning(s): ${warnings[0]}${warnings.length > 1 ? ` (+${warnings.length - 1} more)` : ''}`
+            ? `; ${warnings.length} warning${warnings.length === 1 ? '' : 's'}: ${warnings[0]}${warnings.length > 1 ? ` (+${warnings.length - 1} more)` : ''}`
             : '';
         updateJob(job.id, {
           status: 'done',

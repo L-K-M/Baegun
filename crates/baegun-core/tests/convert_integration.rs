@@ -477,11 +477,10 @@ fn cbz_skips_malformed_and_unsupported_pages_with_warnings() {
     assert!(summary
         .warnings
         .iter()
-        .any(|warning| warning.contains("Skipped malformed") && warning.contains("02.jpg")));
-    assert!(summary
-        .warnings
-        .iter()
-        .any(|warning| warning.contains("03.tif") && warning.contains("left out")));
+        .any(|warning| { warning.contains("Page '02.jpg' was left out because it is damaged:") }));
+    assert!(summary.warnings.iter().any(|warning| {
+        warning.contains("Page '03.tif' was left out because its format is not supported.")
+    }));
 
     let mut archive = ZipArchive::new(File::open(&output_epub).expect("EPUB should exist"))
         .expect("EPUB should be readable");
@@ -504,8 +503,69 @@ fn cbz_fails_when_every_page_is_malformed() {
     );
     let error = convert_to_epub(&cfg).expect_err("no readable pages must fail");
     assert_eq!(error.kind, ErrorKind::BadArgs);
-    assert!(error.message.contains("no readable image pages"));
-    assert!(error.message.contains("01.jpg"));
+    assert!(error
+        .message
+        .starts_with("No page of this comic could be read. Page '01.jpg'"));
+}
+
+#[test]
+fn cbz_skips_crc_damaged_page_with_warning() {
+    let workspace = TestWorkspace::new("cbz-crc-damaged");
+    let input_cbz = workspace.path("input/book.cbz");
+    let output_epub = workspace.path("output/book.epub");
+    fs::create_dir_all(input_cbz.parent().expect("input parent should exist"))
+        .expect("input directory should be created");
+    write_cbz(
+        &input_cbz,
+        &[
+            ("01.png", &png_with_text("page", "ONE")),
+            ("02.png", &png_with_text("page", "TWO")),
+            ("03.png", &png_with_text("page", "THREE")),
+        ],
+    );
+    corrupt_zip_entry_crc(&input_cbz, "02.png");
+    let cfg = fixture_config(input_cbz, output_epub.clone(), workspace.path("cache"));
+    let summary = convert_to_epub(&cfg).expect("CRC-damaged page should be skipped");
+    assert_eq!(summary.pages_processed, 2);
+    assert_eq!(summary.images, 2);
+    let warning = summary
+        .warnings
+        .iter()
+        .find(|warning| warning.contains("'02.png'"))
+        .expect("damaged page warning should be present");
+    assert!(warning.starts_with("Page '02.png' was left out because it is damaged:"));
+    let lower = warning.to_ascii_lowercase();
+    assert!(lower.contains("checksum") || lower.contains("crc"));
+    assert!(!warning.ends_with(".."));
+}
+
+#[test]
+fn cbz_aggregates_damaged_and_unsupported_warnings() {
+    let workspace = TestWorkspace::new("cbz-damaged-aggregate");
+    let input_cbz = workspace.path("input/book.cbz");
+    let output_epub = workspace.path("output/book.epub");
+    fs::create_dir_all(input_cbz.parent().expect("input parent should exist"))
+        .expect("input directory should be created");
+    write_cbz(
+        &input_cbz,
+        &[
+            ("01.png", &png_with_text("page", "ONE")),
+            ("02.jpg", b"\xff\xd8broken"),
+            ("03.jpg", b"\xff\xd8broken"),
+            ("04.tif", b"not a supported image"),
+            ("05.webp", b"not a supported image"),
+        ],
+    );
+    let cfg = fixture_config(input_cbz, output_epub, workspace.path("cache"));
+    let summary = convert_to_epub(&cfg).expect("readable page should convert");
+    assert_eq!(summary.pages_processed, 1);
+    assert!(summary.warnings.iter().any(|warning| {
+        warning == "2 pages were left out because they are damaged: '02.jpg', '03.jpg'."
+    }));
+    assert!(summary.warnings.iter().any(|warning| {
+        warning
+            == "2 pages were left out because their format is not supported: '04.tif', '05.webp'."
+    }));
 }
 
 #[test]
@@ -619,6 +679,32 @@ fn cbz_rejects_duplicate_root_comic_info() {
     let error = convert_to_epub(&cfg).expect_err("duplicate ComicInfo must be rejected");
     assert_eq!(error.kind, ErrorKind::BadArgs);
     assert!(error.message.contains("duplicate root ComicInfo.xml"));
+}
+
+fn corrupt_zip_entry_crc(path: &PathBuf, target: &str) {
+    let mut bytes = fs::read(path).expect("CBZ fixture should be readable");
+    let mut index = 0;
+    while index + 46 <= bytes.len() {
+        if bytes[index..index + 4] == *b"PK\x01\x02" {
+            let name_len = usize::from(u16::from_le_bytes([bytes[index + 28], bytes[index + 29]]));
+            let extra_len = usize::from(u16::from_le_bytes([bytes[index + 30], bytes[index + 31]]));
+            let comment_len =
+                usize::from(u16::from_le_bytes([bytes[index + 32], bytes[index + 33]]));
+            let name_start = index + 46;
+            let name_end = name_start + name_len;
+            if name_end <= bytes.len() && &bytes[name_start..name_end] == target.as_bytes() {
+                for byte in &mut bytes[index + 16..index + 20] {
+                    *byte ^= 0xff;
+                }
+                fs::write(path, bytes).expect("corrupted CBZ fixture should be written");
+                return;
+            }
+            index = name_start + name_len + extra_len + comment_len;
+        } else {
+            index += 1;
+        }
+    }
+    panic!("ZIP central directory entry '{target}' was not found");
 }
 
 fn fixture_config(input_pdf: PathBuf, output_epub: PathBuf, cache_dir: PathBuf) -> ConvertConfig {

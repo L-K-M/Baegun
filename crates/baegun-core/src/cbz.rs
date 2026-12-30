@@ -97,12 +97,19 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize, Vec<
     let descriptors = inspect_archive(&mut archive)?;
     let mut comic_info = ComicInfo::default();
     let mut pages = Vec::new();
-    let mut malformed_pages = Vec::<(String, String)>::new();
+    let mut damaged_pages = Vec::<(String, String)>::new();
     let mut unsupported_pages = Vec::<String>::new();
     let mut total_expanded = 0_u64;
 
     for descriptor in descriptors {
-        let bytes = read_entry(&mut archive, &descriptor, &mut total_expanded)?;
+        let bytes = match read_entry(&mut archive, &descriptor, &mut total_expanded) {
+            Ok(bytes) => bytes,
+            Err(ReadEntryError::Fatal(error)) => return Err(error),
+            Err(ReadEntryError::Damaged(reason)) => {
+                damaged_pages.push((descriptor.path, reason));
+                continue;
+            }
+        };
         match descriptor.kind {
             EntryKind::ComicInfo => comic_info = parse_comic_info(&bytes)?,
             EntryKind::Ignored => {}
@@ -128,7 +135,7 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize, Vec<
                         || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
                         || bytes.starts_with(&[0xff, 0xd8]) =>
                 {
-                    malformed_pages.push((descriptor.path, reason));
+                    damaged_pages.push((descriptor.path, reason));
                 }
                 Err(_reason) if has_other_image_extension(&descriptor.path) => {
                     unsupported_pages.push(descriptor.path);
@@ -139,40 +146,50 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize, Vec<
     }
 
     let mut warnings = Vec::new();
-    if malformed_pages.len() == 1 {
-        let (path, reason) = &malformed_pages[0];
-        warnings.push(format!("Skipped malformed CBZ image '{path}': {reason}."));
-    } else if malformed_pages.len() > 1 {
-        let names = malformed_pages
+    if damaged_pages.len() == 1 {
+        let (path, reason) = &damaged_pages[0];
+        let reason = reason.trim().trim_end_matches('.').trim();
+        let reason = if reason.is_empty() {
+            "the data is unreadable"
+        } else {
+            reason
+        };
+        warnings.push(format!(
+            "Page '{path}' was left out because it is damaged: {reason}."
+        ));
+    } else if damaged_pages.len() > 1 {
+        let names = damaged_pages
             .iter()
             .map(|(path, _)| path.clone())
             .collect::<Vec<_>>();
         warnings.push(format!(
-            "Skipped {} malformed CBZ image pages: {}.",
-            malformed_pages.len(),
+            "{} pages were left out because they are damaged: {}.",
+            damaged_pages.len(),
             limited_name_list(&names)
         ));
     }
-    if !unsupported_pages.is_empty() {
-        let (subject, verb) = if unsupported_pages.len() == 1 {
-            ("unsupported CBZ image page", "was")
-        } else {
-            ("unsupported CBZ image pages", "were")
-        };
+    if unsupported_pages.len() == 1 {
         warnings.push(format!(
-            "{subject} {verb} left out: {}.",
+            "Page '{}' was left out because its format is not supported.",
+            unsupported_pages[0]
+        ));
+    } else if unsupported_pages.len() > 1 {
+        warnings.push(format!(
+            "{} pages were left out because their format is not supported: {}.",
+            unsupported_pages.len(),
             limited_name_list(&unsupported_pages)
         ));
     }
 
     if pages.is_empty() {
-        let rejected = if warnings.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", warnings.join("; "))
-        };
+        if warnings.is_empty() {
+            return Err(BaegunError::bad_args(
+                "No page of this comic could be read. The archive contains no JPEG or PNG pages.",
+            ));
+        }
         return Err(BaegunError::bad_args(format!(
-            "CBZ archive contains no readable image pages{rejected}."
+            "No page of this comic could be read. {}",
+            warnings.join(" ")
         )));
     }
 
@@ -373,11 +390,22 @@ fn has_other_image_extension(path: &str) -> bool {
         })
 }
 
+enum ReadEntryError {
+    Fatal(BaegunError),
+    Damaged(String),
+}
+
+impl From<BaegunError> for ReadEntryError {
+    fn from(error: BaegunError) -> Self {
+        Self::Fatal(error)
+    }
+}
+
 fn read_entry(
     archive: &mut ZipArchive<File>,
     descriptor: &EntryDescriptor,
     total_expanded: &mut u64,
-) -> Result<Vec<u8>> {
+) -> std::result::Result<Vec<u8>, ReadEntryError> {
     let entry = archive
         .by_index(descriptor.index)
         .map_err(|error| map_named_entry_error(&descriptor.path, error))?;
@@ -386,12 +414,18 @@ fn read_entry(
     let mut buffer = [0_u8; READ_BUFFER_BYTES];
     let mut entry_expanded = 0_u64;
     loop {
-        let read = entry.read(&mut buffer).map_err(|error| {
-            BaegunError::bad_args(format!(
-                "Failed reading CBZ entry '{}' or validating its CRC: {error}",
-                descriptor.path
-            ))
-        })?;
+        let read = match entry.read(&mut buffer) {
+            Ok(read) => read,
+            Err(error) if descriptor.kind == EntryKind::ImageCandidate => {
+                return Err(ReadEntryError::Damaged(error.to_string()));
+            }
+            Err(error) => {
+                return Err(ReadEntryError::Fatal(BaegunError::bad_args(format!(
+                    "Failed reading CBZ entry '{}': {error}",
+                    descriptor.path
+                ))));
+            }
+        };
         if read == 0 {
             break;
         }
@@ -413,17 +447,26 @@ fn read_entry(
         if descriptor.kind == EntryKind::ComicInfo && entry_expanded > MAX_COMIC_INFO_BYTES {
             return Err(BaegunError::bad_args(format!(
                 "ComicInfo.xml exceeds the {MAX_COMIC_INFO_BYTES}-byte limit while reading."
-            )));
+            ))
+            .into());
         }
         if descriptor.kind != EntryKind::Ignored {
             bytes.extend_from_slice(&buffer[..read]);
         }
     }
     if entry_expanded != descriptor.declared_size {
-        return Err(BaegunError::bad_args(format!(
-            "CBZ entry '{}' expanded to {entry_expanded} bytes, but its ZIP metadata declares {} bytes.",
-            descriptor.path, descriptor.declared_size
-        )));
+        let reason = format!(
+            "compressed data ended after {entry_expanded} bytes, but ZIP metadata declares {} bytes",
+            descriptor.declared_size
+        );
+        return if descriptor.kind == EntryKind::ImageCandidate {
+            Err(ReadEntryError::Damaged(reason))
+        } else {
+            Err(ReadEntryError::Fatal(BaegunError::bad_args(format!(
+                "CBZ entry '{}' {reason}.",
+                descriptor.path
+            ))))
+        };
     }
     Ok(bytes)
 }
