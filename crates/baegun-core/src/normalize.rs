@@ -10,6 +10,10 @@ use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+const MAX_OCR_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_OCR_IMAGE_ENCODED_BYTES: usize = 90 * 1024 * 1024;
+const MAX_OCR_TOTAL_IMAGE_BYTES: usize = 512 * 1024 * 1024;
+
 pub fn normalize_to_rendered_book(
     payload: &MistralOcrResponse,
     cfg: &ConvertConfig,
@@ -38,7 +42,8 @@ pub fn normalize_to_rendered_book(
         markdown = replace_table_placeholders(markdown, page, cfg.table_format);
 
         if cfg.include_images {
-            markdown = replace_image_placeholders(markdown, &extracted_images.image_map);
+            let page_map = extracted_images.page_maps.get(&page.index);
+            markdown = replace_image_placeholders(markdown, page_map);
         } else {
             markdown = strip_markdown_images(markdown);
         }
@@ -126,10 +131,14 @@ fn normalize_comic_to_rendered_book(
         ));
     }
 
+    let empty_page_map = HashMap::new();
     let mut chapters = Vec::new();
     for page in pages {
-        let Some(image_path) = resolve_comic_page_image_path(page, &extracted_images.image_map)
-        else {
+        let page_map = extracted_images
+            .page_maps
+            .get(&page.index)
+            .unwrap_or(&empty_page_map);
+        let Some(image_path) = resolve_comic_page_image_path(page, page_map) else {
             continue;
         };
 
@@ -176,7 +185,7 @@ fn normalize_comic_to_rendered_book(
 
 struct ExtractedImages {
     images: Vec<ImageAsset>,
-    image_map: HashMap<String, String>,
+    page_maps: HashMap<usize, HashMap<String, String>>,
     cover_image: Option<String>,
 }
 
@@ -184,12 +193,14 @@ fn extract_images(pages: &[OcrPage], include_images: bool) -> Result<ExtractedIm
     let first_page_index = pages.first().map(|page| page.index);
 
     let mut images = Vec::new();
-    let mut image_map = HashMap::new();
+    let mut page_maps: HashMap<usize, HashMap<String, String>> = HashMap::new();
     let mut cover_image = None;
-    let mut seen_placeholders = HashSet::new();
     let mut used_filenames = HashSet::new();
+    let mut total_decoded_bytes = 0_usize;
 
     for page in pages {
+        let mut seen_placeholders = HashSet::new();
+
         for (index, image) in page.images.iter().enumerate() {
             if seen_placeholders.contains(&image.id) {
                 continue;
@@ -204,18 +215,38 @@ fn extract_images(pages: &[OcrPage], include_images: bool) -> Result<ExtractedIm
                 continue;
             }
 
-            let bytes = decode_ocr_image_base64(encoded).map_err(|error| {
-                BaegunError::ocr_schema(format!(
-                    "Failed decoding OCR image '{}' as base64: {error}",
-                    image.id
-                ))
-            })?;
+            if encoded.len() > MAX_OCR_IMAGE_ENCODED_BYTES {
+                continue;
+            }
 
-            let file_name = unique_asset_name(&image.id, page.index, index, &mut used_filenames);
-            let media_type = media_type_from_filename(&file_name).to_owned();
+            let Ok(bytes) = decode_ocr_image_base64(encoded) else {
+                continue;
+            };
+            if bytes.is_empty() || bytes.len() > MAX_OCR_IMAGE_BYTES {
+                continue;
+            }
+
+            // Only accept raster formats that we can identify and decode. The OCR
+            // filename and data-URI type are untrusted hints, not authority.
+            let Ok((media_type, extension, _, _)) = crate::cbz::inspect_image(&bytes) else {
+                continue;
+            };
+            let Some(new_total) = total_decoded_bytes.checked_add(bytes.len()) else {
+                continue;
+            };
+            if new_total > MAX_OCR_TOTAL_IMAGE_BYTES {
+                continue;
+            }
+            total_decoded_bytes = new_total;
+
+            let file_name =
+                unique_asset_name(&image.id, page.index, index, extension, &mut used_filenames);
 
             if include_images {
-                image_map.insert(image.id.clone(), format!("../images/{file_name}"));
+                page_maps
+                    .entry(page.index)
+                    .or_default()
+                    .insert(image.id.clone(), format!("../images/{file_name}"));
             }
             if is_cover_candidate {
                 cover_image = Some(file_name.clone());
@@ -224,7 +255,7 @@ fn extract_images(pages: &[OcrPage], include_images: bool) -> Result<ExtractedIm
 
             images.push(ImageAsset {
                 file_name,
-                media_type,
+                media_type: media_type.to_owned(),
                 bytes,
             });
         }
@@ -232,7 +263,7 @@ fn extract_images(pages: &[OcrPage], include_images: bool) -> Result<ExtractedIm
 
     Ok(ExtractedImages {
         images,
-        image_map,
+        page_maps,
         cover_image,
     })
 }
@@ -388,11 +419,109 @@ fn replace_table_reference(markdown: String, table_id: &str, content: &str) -> S
     updated
 }
 
-fn replace_image_placeholders(mut markdown: String, image_map: &HashMap<String, String>) -> String {
-    for (placeholder, relative_path) in image_map {
-        markdown = markdown.replace(&format!("]({placeholder})"), &format!("]({relative_path})"));
+fn replace_image_placeholders(
+    markdown: String,
+    image_map: Option<&HashMap<String, String>>,
+) -> String {
+    let mut output = String::with_capacity(markdown.len());
+    let mut rest = markdown.as_str();
+
+    while let Some(start) = rest.find("![") {
+        output.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+
+        let Some(alt_end) = after.find(']') else {
+            output.push_str("![");
+            rest = after;
+            continue;
+        };
+        let alt = &after[..alt_end];
+        let after_alt = &after[alt_end + 1..];
+        if !after_alt.starts_with('(') {
+            output.push_str("![");
+            output.push_str(&after[..=alt_end]);
+            rest = after_alt;
+            continue;
+        }
+
+        let inner = &after_alt[1..];
+        let mut depth = 1_usize;
+        let mut end = None;
+        for (index, ch) in inner.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(index);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(close) = end else {
+            output.push_str("![");
+            output.push_str(&after[..=alt_end]);
+            output.push('(');
+            rest = inner;
+            continue;
+        };
+
+        let inner_text = &inner[..close];
+        let target = inner_text.trim();
+        let mapped = image_map.and_then(|map| lookup_image_target(map, target));
+
+        if let Some(relative_path) = mapped {
+            output.push_str("![");
+            output.push_str(alt);
+            output.push_str("](");
+            output.push_str(relative_path);
+            output.push(')');
+        } else if is_remote_image_target(target) {
+            // Remote and inline image references are left for the XHTML
+            // sanitizer to remove; a local relative target that was not
+            // extracted is an unresolved OCR placeholder and must not reach
+            // the book as a broken image.
+            output.push_str("![");
+            output.push_str(alt);
+            output.push_str("](");
+            output.push_str(inner_text);
+            output.push(')');
+        }
+
+        rest = &inner[close + 1..];
     }
-    markdown
+
+    output.push_str(rest);
+    output
+}
+
+fn lookup_image_target<'a>(
+    image_map: &'a HashMap<String, String>,
+    target: &str,
+) -> Option<&'a String> {
+    if let Some(mapped) = image_map.get(target) {
+        return Some(mapped);
+    }
+
+    for separator in [" \"", " '"] {
+        if let Some((id, _)) = target.split_once(separator) {
+            if let Some(mapped) = image_map.get(id.trim()) {
+                return Some(mapped);
+            }
+        }
+    }
+
+    None
+}
+
+fn is_remote_image_target(target: &str) -> bool {
+    let lowered = target.to_ascii_lowercase();
+    lowered.starts_with("http://")
+        || lowered.starts_with("https://")
+        || lowered.starts_with("//")
+        || lowered.starts_with("data:")
 }
 
 fn strip_markdown_images(markdown: String) -> String {
@@ -803,65 +932,53 @@ fn unique_asset_name(
     original_id: &str,
     page_index: usize,
     index_in_page: usize,
+    extension: &str,
     used: &mut HashSet<String>,
 ) -> String {
-    let sanitized = sanitize_asset_name(original_id);
-    if used.insert(sanitized.clone()) {
-        return sanitized;
+    let stem = asset_stem_from_id(original_id);
+    let base = format!("{stem}.{extension}");
+    if used.insert(base.clone()) {
+        return base;
     }
 
-    let stem = sanitized
-        .rsplit_once('.')
-        .map(|(stem, _)| stem)
-        .unwrap_or("image");
-    let ext = sanitized
-        .rsplit_once('.')
-        .map(|(_, ext)| ext)
-        .unwrap_or("bin");
-
-    let candidate = format!("{stem}-p{page_index:04}-{index_in_page:02}.{ext}");
-    used.insert(candidate.clone());
-    candidate
-}
-
-fn sanitize_asset_name(input: &str) -> String {
-    let mut cleaned = input
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
-                ch
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>();
-
-    cleaned = cleaned.trim_matches('-').to_owned();
-    if cleaned.is_empty() {
-        return String::from("image.bin");
+    let candidate = format!("{stem}-p{page_index:04}-{index_in_page:02}.{extension}");
+    if used.insert(candidate.clone()) {
+        return candidate;
     }
 
-    if cleaned.contains('.') {
-        cleaned
-    } else {
-        format!("{cleaned}.bin")
-    }
-}
-
-fn media_type_from_filename(filename: &str) -> &'static str {
-    if let Some((_, ext)) = filename.rsplit_once('.') {
-        match ext.to_ascii_lowercase().as_str() {
-            "jpg" | "jpeg" => "image/jpeg",
-            "png" => "image/png",
-            "gif" => "image/gif",
-            "webp" => "image/webp",
-            "svg" => "image/svg+xml",
-            "bmp" => "image/bmp",
-            _ => "application/octet-stream",
+    let mut counter = 2_usize;
+    loop {
+        let candidate = format!("{stem}-p{page_index:04}-{index_in_page:02}-{counter}.{extension}");
+        if used.insert(candidate.clone()) {
+            return candidate;
         }
-    } else {
-        "application/octet-stream"
+        counter += 1;
     }
+}
+
+fn asset_stem_from_id(input: &str) -> String {
+    let leaf = input.rsplit(['/', '\\']).next().unwrap_or(input);
+    let stem = leaf.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(leaf);
+    let mut cleaned = String::new();
+
+    for ch in stem.chars() {
+        let mapped = if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+            ch
+        } else {
+            '-'
+        };
+        if mapped == '-' && (cleaned.is_empty() || cleaned.ends_with('-')) {
+            continue;
+        }
+        cleaned.push(mapped);
+    }
+
+    let cleaned = cleaned.trim_matches('-');
+    if cleaned.is_empty() {
+        return String::from("image");
+    }
+
+    cleaned.chars().take(60).collect()
 }
 
 fn sanitize_file_stem(path: &Path) -> String {
@@ -909,12 +1026,133 @@ fn xml_escape(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_ocr_image_base64, make_xhtml_compatible, render_markdown_to_html,
-        replace_table_placeholders, resolve_comic_page_image_path, split_into_chapters,
+        decode_ocr_image_base64, extract_images, make_xhtml_compatible, render_markdown_to_html,
+        replace_image_placeholders, replace_table_placeholders, resolve_comic_page_image_path,
+        split_into_chapters,
     };
-    use crate::models::{OcrPage, OcrTable, TableFormat};
+    use crate::models::{OcrImage, OcrPage, OcrTable, TableFormat};
     use serde_json::json;
     use std::collections::HashMap;
+
+    const TINY_PNG_DATA_URI: &str = "data:image/jpeg;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=";
+
+    fn page_with_images(index: usize, markdown: &str, images: Vec<OcrImage>) -> OcrPage {
+        OcrPage {
+            index,
+            markdown: markdown.to_string(),
+            images,
+            tables: Vec::new(),
+            hyperlinks: Vec::new(),
+            header: None,
+            footer: None,
+            dimensions: None,
+        }
+    }
+
+    #[test]
+    fn repeated_image_ids_are_scoped_to_their_page() {
+        let pages = vec![
+            page_with_images(
+                0,
+                "![img-0.jpeg](img-0.jpeg)",
+                vec![OcrImage {
+                    id: "img-0.jpeg".to_string(),
+                    image_base64: Some(TINY_PNG_DATA_URI.to_string()),
+                    extra: HashMap::new(),
+                }],
+            ),
+            page_with_images(
+                1,
+                "![img-0.jpeg](img-0.jpeg)",
+                vec![OcrImage {
+                    id: "img-0.jpeg".to_string(),
+                    image_base64: Some(TINY_PNG_DATA_URI.to_string()),
+                    extra: HashMap::new(),
+                }],
+            ),
+        ];
+
+        let extracted = extract_images(&pages, true).expect("images should be extracted");
+        assert_eq!(extracted.images.len(), 2);
+        assert_eq!(extracted.images[0].media_type, "image/png");
+        assert_eq!(extracted.images[1].media_type, "image/png");
+        assert_ne!(extracted.images[0].file_name, extracted.images[1].file_name);
+
+        let first =
+            replace_image_placeholders(pages[0].markdown.clone(), extracted.page_maps.get(&0));
+        let second =
+            replace_image_placeholders(pages[1].markdown.clone(), extracted.page_maps.get(&1));
+        assert!(first.contains("../images/img-0.png"));
+        assert!(second.contains("../images/img-0-p0001-00.png"));
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn invalid_and_unsupported_images_are_skipped_and_unresolved_references_removed() {
+        let svg_data_uri =
+            "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=";
+        let page = page_with_images(
+            2,
+            "![bad](img-bad.jpeg)\n\n![svg](img-svg.jpeg)\n\n![missing](img-missing.jpeg)\n\n![gone](img-99.jpeg)\n\n![good](img-good.jpeg)",
+            vec![
+                OcrImage {
+                    id: "img-bad.jpeg".to_string(),
+                    image_base64: Some("@@@not base64@@@".to_string()),
+                    extra: HashMap::new(),
+                },
+                OcrImage {
+                    id: "img-svg.jpeg".to_string(),
+                    image_base64: Some(svg_data_uri.to_string()),
+                    extra: HashMap::new(),
+                },
+                OcrImage {
+                    id: "img-missing.jpeg".to_string(),
+                    image_base64: None,
+                    extra: HashMap::new(),
+                },
+                OcrImage {
+                    id: "img-good.jpeg".to_string(),
+                    image_base64: Some(TINY_PNG_DATA_URI.to_string()),
+                    extra: HashMap::new(),
+                },
+            ],
+        );
+
+        let extracted = extract_images(std::slice::from_ref(&page), true)
+            .expect("bad images must not abort extraction");
+        assert_eq!(extracted.images.len(), 1);
+        assert_eq!(extracted.images[0].file_name, "img-good.png");
+        assert_eq!(extracted.cover_image.as_deref(), Some("img-good.png"));
+
+        let markdown =
+            replace_image_placeholders(page.markdown.clone(), extracted.page_maps.get(&page.index));
+        assert!(markdown.contains("![good](../images/img-good.png)"));
+        assert!(!markdown.contains("img-bad"));
+        assert!(!markdown.contains("img-svg"));
+        assert!(!markdown.contains("img-missing"));
+        assert!(!markdown.contains("img-99"));
+    }
+
+    #[test]
+    fn image_ids_cannot_choose_asset_paths() {
+        let page = page_with_images(
+            0,
+            "![x](../../../../evil.xhtml)",
+            vec![OcrImage {
+                id: "../../../../evil.xhtml".to_string(),
+                image_base64: Some(TINY_PNG_DATA_URI.to_string()),
+                extra: HashMap::new(),
+            }],
+        );
+
+        let extracted = extract_images(&[page], true).expect("image should be extracted");
+        assert_eq!(extracted.images.len(), 1);
+        assert_eq!(extracted.images[0].file_name, "evil.png");
+        assert_eq!(
+            extracted.page_maps[&0]["../../../../evil.xhtml"],
+            "../images/evil.png"
+        );
+    }
 
     #[test]
     fn split_uses_h1_boundaries() {

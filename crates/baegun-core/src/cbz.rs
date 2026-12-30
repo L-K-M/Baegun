@@ -453,7 +453,7 @@ fn map_named_entry_error(name: &str, error: ZipError) -> BaegunError {
     }
 }
 
-fn inspect_image(
+pub(crate) fn inspect_image(
     bytes: &[u8],
 ) -> std::result::Result<(&'static str, &'static str, u32, u32), String> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
