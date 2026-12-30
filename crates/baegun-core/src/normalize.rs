@@ -288,7 +288,7 @@ fn is_simple_page_label(value: &str) -> bool {
 
 fn page_break_marker(position: usize, label: &str) -> String {
     format!(
-        "<span epub:type=\"pagebreak\" id=\"page-{position:03}\" title=\"{}\"></span>",
+        "<span epub:type=\"pagebreak\" role=\"doc-pagebreak\" id=\"page-{position:03}\" aria-label=\"{}\"></span>",
         xml_escape(label)
     )
 }
@@ -986,7 +986,9 @@ mod tests {
         assert_eq!(chapters[0].0, "Introduction");
         assert_eq!(chapters[0].1, "Intro");
         assert_eq!(chapters[1].0, "Chapter Two");
-        assert!(chapters[1].1.starts_with("<span epub:type=\"pagebreak\""));
+        assert!(chapters[1].1.starts_with(
+            "<span epub:type=\"pagebreak\" role=\"doc-pagebreak\" id=\"page-002\" aria-label=\"2\"></span>"
+        ));
         assert!(chapters[1].1.contains("Body text."));
     }
 

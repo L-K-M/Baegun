@@ -172,7 +172,8 @@ fn collect_page_entries(book: &RenderedBook) -> Vec<PageEntry> {
             let tag = &after[..end];
             if tag.contains("epub:type=\"pagebreak\"") {
                 if let Some(id) = extract_attribute(tag, "id") {
-                    let label = extract_attribute(tag, "title")
+                    let label = extract_attribute(tag, "aria-label")
+                        .or_else(|| extract_attribute(tag, "title"))
                         .filter(|value| !value.trim().is_empty())
                         .unwrap_or_else(|| id.trim_start_matches("page-").to_owned());
                     entries.push(PageEntry {
@@ -330,11 +331,31 @@ fn build_accessibility_meta(
     }
     if !book.fixed_layout && has_page_list {
         meta.push_str(
-            "    <meta property=\"schema:accessibilityFeature\">printPageNumbers</meta>\n",
+            "    <meta property=\"schema:accessibilityFeature\">pageBreakMarkers</meta>\n",
         );
+        let source = page_break_source(book);
+        meta.push_str(&format!(
+            "    <meta property=\"pageBreakSource\">{}</meta>\n",
+            xml_escape(&source)
+        ));
     }
     meta.push_str("    <meta property=\"schema:accessibilityHazard\">none</meta>\n");
     meta
+}
+
+fn page_break_source(book: &RenderedBook) -> String {
+    let title = book.title.trim();
+    let publisher = book
+        .publisher
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    match (title.is_empty(), publisher) {
+        (false, Some(publisher)) => format!("{title}, {publisher}"),
+        (false, None) => title.to_owned(),
+        (true, Some(publisher)) => publisher.to_owned(),
+        (true, None) => "PDF".to_owned(),
+    }
 }
 
 fn build_cover_xhtml(book: &RenderedBook, cover_image: &str) -> String {
@@ -631,7 +652,7 @@ mod tests {
             "<p>Text</p>",
             "<h3 id=\"detail\">Detail</h3>",
             "<h2 id=\"part-b\">Part B</h2>",
-            "<span epub:type=\"pagebreak\" id=\"page-002\" title=\"iv\"></span>",
+            "<span epub:type=\"pagebreak\" role=\"doc-pagebreak\" id=\"page-002\" aria-label=\"iv\"></span>",
             "</body></html>"
         )
         .to_string();
@@ -657,7 +678,9 @@ mod tests {
         );
         assert!(text_opf.contains("<meta property=\"schema:accessibilityHazard\">none</meta>"));
         assert!(!text_opf.contains("pageNavigation"));
+        assert!(!text_opf.contains("pageBreakMarkers"));
         assert!(!text_opf.contains("printPageNumbers"));
+        assert!(!text_opf.contains("pageBreakSource"));
 
         let mut fixed = sample_book();
         fixed.fixed_layout = true;
@@ -667,7 +690,35 @@ mod tests {
         assert!(!fixed_opf.contains("<meta property=\"schema:accessMode\">textual</meta>"));
         assert!(fixed_opf
             .contains("<meta property=\"schema:accessibilityFeature\">pageNavigation</meta>"));
+        assert!(!fixed_opf.contains("pageBreakMarkers"));
         assert!(!fixed_opf.contains("printPageNumbers"));
+        assert!(!fixed_opf.contains("pageBreakSource"));
+    }
+
+    #[test]
+    fn page_break_metadata_names_source_and_markers() {
+        let mut book = sample_book();
+        book.title = "Ledger".to_string();
+        book.publisher = Some("ACME Press".to_string());
+        book.chapters[0].xhtml = concat!(
+            "<html><body><p>",
+            "<span epub:type=\"pagebreak\" role=\"doc-pagebreak\" id=\"page-002\" aria-label=\"IV\"></span>",
+            "Text</p></body></html>"
+        )
+        .to_string();
+        let opf = build_content_opf(&book);
+        assert!(
+            opf.contains("<meta property=\"schema:accessibilityFeature\">pageBreakMarkers</meta>")
+        );
+        assert!(!opf.contains("printPageNumbers"));
+        assert!(opf.contains("<meta property=\"pageBreakSource\">Ledger, ACME Press</meta>"));
+        let nav = build_nav_xhtml(&book);
+        assert!(nav.contains("href=\"text/chapter-001-one.xhtml#page-002\">IV</a>"));
+
+        let mut without_publisher = book.clone();
+        without_publisher.publisher = None;
+        let opf_without_publisher = build_content_opf(&without_publisher);
+        assert!(opf_without_publisher.contains("<meta property=\"pageBreakSource\">Ledger</meta>"));
     }
 
     #[test]
