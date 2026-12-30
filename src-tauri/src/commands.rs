@@ -112,6 +112,7 @@ pub async fn convert_book(
         no_cache: request.no_cache.unwrap_or(false),
         validate: request.validate.unwrap_or(false),
         epubcheck_bin,
+        epubcheck_timeout_secs: baegun_core::DEFAULT_EPUBCHECK_TIMEOUT_SECS,
         keep_remote_file: request.keep_remote_file.unwrap_or(false),
         fail_on_warn: request.fail_on_warn.unwrap_or(false),
         debug_dir: request.debug_dir.map(PathBuf::from),

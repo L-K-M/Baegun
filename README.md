@@ -95,6 +95,7 @@ Common options:
 | `--no-cache` | Skip the PDF OCR cache; always call the Mistral API for PDFs. |
 | `--validate` | Run `epubcheck` on the temporary EPUB after packaging and before atomic publication. |
 | `--epubcheck-bin TEXT` | Path or command name for the epubcheck executable. Default: `epubcheck`. |
+| `--epubcheck-timeout SECONDS` | Stop epubcheck and fail validation if it runs longer than this. Default: 120. |
 | `--debug-dir PATH` | Write intermediate PDF pipeline artifacts (OCR JSON and markdown) to this directory. |
 | `--keep-remote-file` | PDF-only: do not delete the uploaded file from the Mistral files API after OCR. |
 | `--delete-source` | Delete the source book after a successful conversion. Skipped for files that fail. |
@@ -105,6 +106,8 @@ Common options:
 Input type is selected from a case-insensitive `.pdf` or `.cbz` extension and validated against the file signature. `convert-batch` discovers both formats, preserves relative folder structure for recursive runs (for example `input/nested/a.cbz` -> `output/nested/a.epub`), and suffixes case-insensitive output-name collisions. A PDF only needs an API key on an OCR cache miss; CBZ never uses OCR or the cache.
 
 CBZ archives are read in place without extraction. Baegun rejects encrypted entries, symlinks and other non-regular entries, unsafe paths, duplicate root `ComicInfo.xml`, malformed supported images, excessive entry/page counts, entries over 100 MiB actually expanded, archives over 2 GiB actually expanded, and observed expansion ratios over 1000:1. Reads are bounded independently of declared expanded sizes and accepted entries are consumed through EOF so ZIP CRC checks run. Images are capped at 100,000 pixels per axis, 100 million total pixels, and 512 MiB decoded output. Directories, `__MACOSX`, `.DS_Store`, `Thumbs.db`, and Apple resource forks are ignored.
+
+Validation runs `epubcheck` with a timeout (default 120 seconds, `--epubcheck-timeout` to change it). On timeout the validator process tree is stopped and validation fails with exit code 6, leaving any existing EPUB untouched. Output from the validator is captured up to a bounded size; warning/error counts come from epubcheck's summary line (`Messages: N errors, M warnings`) or from diagnostic lines, not from matching words inside messages or file names.
 
 ## Desktop App Notes
 

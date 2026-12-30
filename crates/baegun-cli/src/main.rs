@@ -96,6 +96,14 @@ struct CommonConvertArgs {
     #[arg(long = "epubcheck-bin", default_value = "epubcheck")]
     epubcheck_bin: String,
 
+    #[arg(
+        long = "epubcheck-timeout",
+        default_value_t = 120,
+        value_name = "SECONDS",
+        help = "Stop epubcheck after this many seconds"
+    )]
+    epubcheck_timeout_secs: u64,
+
     #[arg(long = "debug-dir")]
     debug_dir: Option<PathBuf>,
 
@@ -134,7 +142,17 @@ fn main() {
     }
 }
 
+fn validate_epubcheck_timeout(options: &CommonConvertArgs) -> Result<(), BaegunError> {
+    if options.epubcheck_timeout_secs == 0 {
+        return Err(BaegunError::bad_args(
+            "--epubcheck-timeout must be at least 1 second.",
+        ));
+    }
+    Ok(())
+}
+
 fn run_convert(args: ConvertArgs) -> Result<(), BaegunError> {
+    validate_epubcheck_timeout(&args.options)?;
     let output_epub = args
         .output
         .unwrap_or_else(|| args.input.with_extension("epub"));
@@ -166,6 +184,7 @@ fn run_convert(args: ConvertArgs) -> Result<(), BaegunError> {
 }
 
 fn run_convert_batch(args: ConvertBatchArgs) -> Result<(), BaegunError> {
+    validate_epubcheck_timeout(&args.options)?;
     if !args.input_dir.exists() {
         return Err(BaegunError::bad_args(format!(
             "Input directory does not exist: {}",
@@ -336,6 +355,7 @@ fn build_config(
         no_cache: options.no_cache,
         validate: options.validate,
         epubcheck_bin: options.epubcheck_bin.clone(),
+        epubcheck_timeout_secs: options.epubcheck_timeout_secs,
         keep_remote_file: options.keep_remote_file,
         fail_on_warn: options.fail_on_warn,
         debug_dir: options.debug_dir.clone(),
@@ -534,6 +554,26 @@ mod tests {
         assert!(args.options.include_images);
         assert!(args.options.extract_header);
         assert!(args.options.extract_footer);
+    }
+
+    #[test]
+    fn epubcheck_timeout_defaults_and_rejects_zero() {
+        let cli = Cli::try_parse_from(["baegun", "convert", "in.pdf"])
+            .expect("plain convert invocation should parse");
+        let Commands::Convert(args) = cli.command else {
+            panic!("expected convert subcommand");
+        };
+        assert_eq!(args.options.epubcheck_timeout_secs, 120);
+        super::validate_epubcheck_timeout(&args.options).expect("default timeout should be valid");
+
+        let cli = Cli::try_parse_from(["baegun", "convert", "in.pdf", "--epubcheck-timeout", "0"])
+            .expect("zero timeout should parse for explicit validation");
+        let Commands::Convert(args) = cli.command else {
+            panic!("expected convert subcommand");
+        };
+        let error = super::validate_epubcheck_timeout(&args.options)
+            .expect_err("zero timeout must be rejected");
+        assert_eq!(error.kind, baegun_core::ErrorKind::BadArgs);
     }
 
     #[test]

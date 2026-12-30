@@ -359,6 +359,44 @@ fn assert_same_file_rejected(
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn hanging_epubcheck_fails_conversion_and_preserves_destination() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let workspace = TestWorkspace::new("epubcheck-timeout");
+    let input_pdf = workspace.path("input/book.pdf");
+    let output_epub = workspace.path("output/book.epub");
+    let cache_dir = workspace.path("cache");
+    fs::create_dir_all(input_pdf.parent().expect("input parent"))
+        .expect("input directory should be created");
+    fs::create_dir_all(output_epub.parent().expect("output parent"))
+        .expect("output directory should be created");
+    let pdf_bytes = b"%PDF-1.4\n% validation timeout fixture\n";
+    fs::write(&input_pdf, pdf_bytes).expect("input fixture should be written");
+    let original_destination = b"existing destination bytes";
+    fs::write(&output_epub, original_destination).expect("destination fixture should be written");
+
+    let script = workspace.path("hang-epubcheck.sh");
+    fs::write(&script, "#!/bin/sh\nsleep 30\nexit 0\n").expect("script should be written");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755))
+        .expect("script should be executable");
+
+    let mut cfg = fixture_config(input_pdf, output_epub.clone(), cache_dir);
+    seed_cache_from_fixture(&cfg, pdf_bytes);
+    cfg.validate = true;
+    cfg.epubcheck_bin = script.to_string_lossy().into_owned();
+    cfg.epubcheck_timeout_secs = 1;
+
+    let error = convert_pdf_to_epub(&cfg).expect_err("hanging validator must fail");
+    assert_eq!(error.kind, ErrorKind::Validation);
+    assert!(error.message.contains("timed out"), "{}", error.message);
+    assert_eq!(
+        fs::read(&output_epub).expect("destination should remain readable"),
+        original_destination
+    );
+}
+
 #[test]
 fn converts_cbz_to_fixed_layout_epub_without_ocr() {
     let workspace = TestWorkspace::new("cbz-conversion");
@@ -525,6 +563,7 @@ fn fixture_config(input_pdf: PathBuf, output_epub: PathBuf, cache_dir: PathBuf) 
         no_cache: false,
         validate: false,
         epubcheck_bin: "epubcheck".to_string(),
+        epubcheck_timeout_secs: 120,
         keep_remote_file: false,
         fail_on_warn: false,
         debug_dir: None,
