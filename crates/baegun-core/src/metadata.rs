@@ -1,4 +1,5 @@
 use crate::cache;
+use crate::language;
 use crate::mistral;
 use crate::models::{BookMetadata, ConvertConfig, MistralOcrResponse};
 use regex::Regex;
@@ -56,8 +57,12 @@ fn missing_metadata(
         && cover_metadata.author.is_none();
     let publisher_missing =
         missing_opt(cfg.publisher.as_deref()) && pdf_metadata.publisher.is_none();
-    let language_missing =
-        cfg.language.trim().eq_ignore_ascii_case("en") && pdf_metadata.language.is_none();
+    let language_missing = cfg.language.trim().is_empty()
+        && pdf_metadata
+            .language
+            .as_deref()
+            .and_then(language::normalize_tag)
+            .is_none();
     let description_missing = pdf_metadata.description.is_none();
     let subjects_missing = pdf_metadata.subjects.is_empty();
 
@@ -108,15 +113,11 @@ fn resolve_language(
     pdf_language: Option<String>,
     llm_language: Option<String>,
 ) -> Option<String> {
-    let configured = clean_metadata_value(&cfg.language);
-    if configured
+    let detected = pdf_language
         .as_deref()
-        .is_some_and(|language| !language.eq_ignore_ascii_case("en"))
-    {
-        return configured;
-    }
-
-    first_non_empty([pdf_language, llm_language, configured])
+        .and_then(language::normalize_tag)
+        .or_else(|| llm_language.as_deref().and_then(language::normalize_tag));
+    Some(language::resolve(&cfg.language, detected.as_deref()))
 }
 
 fn extract_pdf_metadata(pdf_bytes: &[u8]) -> BookMetadata {
@@ -491,8 +492,11 @@ fn xml_unescape(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_pdf_string, extract_pdf_metadata, infer_ocr_cover_metadata};
-    use crate::models::{MistralOcrResponse, OcrPage};
+    use super::{
+        decode_pdf_string, extract_pdf_metadata, infer_ocr_cover_metadata, resolve_language,
+    };
+    use crate::models::{ConvertConfig, MistralOcrResponse, OcrPage, TableFormat};
+    use std::path::PathBuf;
 
     #[test]
     fn extracts_pdf_info_metadata() {
@@ -517,6 +521,61 @@ endobj
     fn decodes_utf16_pdf_hex_string() {
         let decoded = decode_pdf_string("<FEFF00420061006500670075006E>");
         assert_eq!(decoded.as_deref(), Some("Baegun"));
+    }
+
+    #[test]
+    fn explicit_language_overrides_detected_language() {
+        let mut cfg = test_config();
+        cfg.language = "en".to_string();
+        assert_eq!(
+            resolve_language(&cfg, Some("fr".to_string()), None).as_deref(),
+            Some("en")
+        );
+
+        cfg.language.clear();
+        assert_eq!(
+            resolve_language(&cfg, Some("fr".to_string()), Some("English".to_string())).as_deref(),
+            Some("fr")
+        );
+        assert_eq!(
+            resolve_language(&cfg, None, Some("English".to_string())).as_deref(),
+            Some("en")
+        );
+        assert_eq!(
+            resolve_language(&cfg, Some("en\"><x".to_string()), Some("ja".to_string())).as_deref(),
+            Some("ja")
+        );
+        assert_eq!(
+            resolve_language(&cfg, Some("en\"><x".to_string()), None).as_deref(),
+            Some("en")
+        );
+    }
+
+    fn test_config() -> ConvertConfig {
+        ConvertConfig {
+            input_pdf: PathBuf::from("in.pdf"),
+            output_epub: PathBuf::from("out.epub"),
+            api_key: None,
+            model: "mistral-ocr-latest".to_string(),
+            title: None,
+            author: None,
+            language: String::new(),
+            publisher: None,
+            table_format: TableFormat::Html,
+            extract_header: true,
+            extract_footer: true,
+            include_images: true,
+            comic_mode: false,
+            cache_dir: PathBuf::from(".cache"),
+            no_cache: true,
+            validate: false,
+            epubcheck_bin: "epubcheck".to_string(),
+            keep_remote_file: false,
+            fail_on_warn: false,
+            debug_dir: None,
+            quiet: true,
+            verbose: false,
+        }
     }
 
     #[test]

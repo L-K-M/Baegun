@@ -86,6 +86,10 @@ Common options:
 | `--recursive` | Scan nested folders (`convert-batch` only). |
 | `--api-key TEXT` | Mistral API key for PDF OCR. Falls back to `MISTRAL_API_KEY`; not needed for CBZ. |
 | `--model TEXT` | PDF-only Mistral OCR model name. Default: `mistral-ocr-latest`. |
+| `--language LANG` | Book language as a BCP-47 tag (for example `en`, `de`, `ja`). Omit to detect it from the book; detected values fall back to `en`. |
+| `--title TEXT` | Explicit book title, overriding detected metadata. |
+| `--author TEXT` | Explicit author, overriding detected metadata. |
+| `--publisher TEXT` | Explicit publisher, overriding detected metadata. |
 | `--table-format html\|markdown` | PDF-only extracted table format. Default: `html`. |
 | `--extract-header true\|false` | PDF-only OCR header extraction. Default: `true`. |
 | `--extract-footer true\|false` | PDF-only OCR footer extraction. Default: `true`. |
@@ -109,7 +113,7 @@ CBZ archives are read in place without extraction. Baegun rejects encrypted entr
 ## Desktop App Notes
 
 - Use **Add Books** or drag and drop to queue PDF and CBZ files.
-- Open `Settings...` to set your Mistral API key and conversion toggles (`Include images`, `PDF comic mode`, `Run epubcheck`). The API key is required only while pending PDFs exist.
+- Open `Settings...` to set your Mistral API key, `Book language` (`Auto-detect` or a specific language), and conversion toggles (`Include images`, `PDF comic mode`, `Run epubcheck`). The API key is required only while pending PDFs exist.
 - Desktop PDF conversions store OCR cache files in the operating system's app cache directory. CBZ conversion is local and emits no OCR/cache progress stage.
 - When `Run epubcheck` is enabled, the desktop app resolves `epubcheck` from `PATH`, bundled resources, common Homebrew/MacPorts locations, or `EPUBCHECK_BIN`.
 - `PDF comic mode` emits one image-first EPUB chapter per PDF page using OCR image payloads. CBZ always emits fixed-layout image pages.

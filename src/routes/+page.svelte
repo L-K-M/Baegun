@@ -9,6 +9,7 @@
     Checkbox,
     DataTable,
     DownloadIcon,
+    Dropdown,
     ErrorBanner,
     ModalDialog,
     Notification,
@@ -44,7 +45,27 @@
     includeImages: boolean;
     comicMode: boolean;
     validate: boolean;
+    language: string;
   };
+
+  const LANGUAGE_OPTIONS = [
+    { value: '', label: 'Auto-detect' },
+    { value: 'en', label: 'English' },
+    { value: 'de', label: 'Deutsch' },
+    { value: 'fr', label: 'Français' },
+    { value: 'es', label: 'Español' },
+    { value: 'it', label: 'Italiano' },
+    { value: 'pt', label: 'Português' },
+    { value: 'nl', label: 'Nederlands' },
+    { value: 'sv', label: 'Svenska' },
+    { value: 'pl', label: 'Polski' },
+    { value: 'ja', label: '日本語' },
+    { value: 'zh', label: '中文' },
+    { value: 'ko', label: '한국어' },
+    { value: 'ar', label: 'العربية' },
+    { value: 'ru', label: 'Русский' },
+    { value: 'tr', label: 'Türkçe' }
+  ];
 
   const STAGE_LABELS: Record<ConvertProgressEvent['stage'], string> = {
     reading_input: 'Input',
@@ -61,6 +82,7 @@
   let includeImages = true;
   let comicMode = false;
   let validate = false;
+  let language = '';
 
   let converting = false;
   let systemColors: SystemColors | null = null;
@@ -115,7 +137,8 @@
       outputDir,
       includeImages,
       comicMode,
-      validate
+      validate,
+      language
     });
   }
 
@@ -164,6 +187,13 @@
 
       if (typeof parsed.validate === 'boolean') {
         validate = parsed.validate;
+      }
+
+      if (
+        typeof parsed.language === 'string' &&
+        LANGUAGE_OPTIONS.some((option) => option.value === parsed.language)
+      ) {
+        language = parsed.language;
       }
     } catch {
       localStorage.removeItem(SETTINGS_STORAGE_KEY);
@@ -446,7 +476,7 @@
         input_path: job.path,
         output_path: outputPath,
         api_key: apiKey,
-        language: 'en',
+        language: language || undefined,
         include_images: isPdf(job.path) ? includeImages || comicMode : true,
         comic_mode: isPdf(job.path) && comicMode,
         validate,
@@ -734,6 +764,14 @@
             Open Mistral API keys ->
           </button>
         </div>
+        <label class="language-field" for="settings-language">
+          Book language
+          <Dropdown id="settings-language" options={LANGUAGE_OPTIONS} bind:value={language} />
+        </label>
+        <p class="settings-dialog-hint">
+          Auto-detect uses the language found in the book and falls back to English. Choose a language to
+          override it.
+        </p>
         <div class="settings-dialog-toggle-row">
           <Checkbox
             checked={includeImages}
@@ -1046,6 +1084,10 @@
     gap: 16px;
     flex-wrap: wrap;
     align-items: center;
+  }
+
+  .language-field :global(.sys7-dropdown) {
+    width: 100%;
   }
 
   .settings-dialog-actions {

@@ -64,8 +64,11 @@ struct CommonConvertArgs {
     #[arg(long)]
     author: Option<String>,
 
-    #[arg(long, default_value = "en")]
-    language: String,
+    #[arg(
+        long,
+        help = "Book language as a BCP-47 tag; omit to detect it from the book (defaults to en)"
+    )]
+    language: Option<String>,
 
     #[arg(long)]
     publisher: Option<String>,
@@ -325,7 +328,7 @@ fn build_config(
         model: options.model.clone(),
         title: options.title.clone(),
         author: options.author.clone(),
-        language: options.language.clone(),
+        language: options.language.clone().unwrap_or_default(),
         publisher: options.publisher.clone(),
         table_format,
         extract_header: options.extract_header,
@@ -534,6 +537,23 @@ mod tests {
         assert!(args.options.include_images);
         assert!(args.options.extract_header);
         assert!(args.options.extract_footer);
+    }
+
+    #[test]
+    fn language_option_is_optional_and_honors_explicit_english() {
+        let cli = Cli::try_parse_from(["baegun", "convert", "in.pdf"])
+            .expect("plain convert invocation should parse");
+        let Commands::Convert(args) = cli.command else {
+            panic!("expected convert subcommand");
+        };
+        assert_eq!(args.options.language, None);
+
+        let cli = Cli::try_parse_from(["baegun", "convert", "in.pdf", "--language", "en"])
+            .expect("explicit language should parse");
+        let Commands::Convert(args) = cli.command else {
+            panic!("expected convert subcommand");
+        };
+        assert_eq!(args.options.language.as_deref(), Some("en"));
     }
 
     #[test]

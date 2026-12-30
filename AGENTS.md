@@ -25,13 +25,14 @@ No Python runtime or Tk GUI remains in the main architecture.
 - Input and output paths that identify the same filesystem file are rejected before cache or network work, before temporary-file creation, and immediately before publication, including noncanonical, symlink, and hard-link aliases where supported.
 - EPUB output is staged in a securely created temporary file in the destination directory, optionally validated there, and atomically replaces the destination only after success on supported Unix and Windows platforms.
 - Packaging, validation, and atomic-publication errors preserve an existing destination and clean up the temporary output.
-- In the desktop app, API key entry and conversion toggles (`Include images`, `PDF comic mode`, `Run epubcheck`) live in `Settings...`; a key is required only when pending PDFs exist.
+- In the desktop app, API key entry, book language (`Auto-detect` or explicit), and conversion toggles (`Include images`, `PDF comic mode`, `Run epubcheck`) live in `Settings...`; a key is required only when pending PDFs exist.
 - The desktop app Settings dialog includes a shortcut link to the Mistral API key page.
 - After at least one successful conversion, the desktop app can open the selected target output folder.
 - During desktop conversions, backend stage progress events are emitted and shown in the progress modal. PDF uses input, OCR, normalize, package, optional validate, and complete; CBZ omits OCR/cache work.
 - The desktop queue supports per-file removal, and the progress modal includes a cancel button that stops after the current in-flight file.
 - EPUB output marks the first extracted image from the first PDF page as the cover image.
 - EPUB metadata is resolved from explicit config, cover/title-page OCR text, PDF metadata, and best-effort Mistral LLM generation from OCR content when needed.
+- Language tags from config, PDF metadata, OCR/LLM metadata and ComicInfo are normalised to BCP-47; malformed values fall back to `en`, and an explicit configured language always wins. Generated XHTML carries both `xml:lang` and `lang`.
 - CBZ metadata is parsed locally from one bounded root `ComicInfo.xml`; explicit config wins. Deleted page records are filtered, and only `Manga=YesAndRightToLeft` enables RTL.
 - Desktop validation resolves `epubcheck` from `PATH`, bundled resources, common Homebrew/MacPorts locations, or `EPUBCHECK_BIN`.
 
@@ -145,6 +146,8 @@ Notable options:
 - `--recursive` (batch)
 - `--api-key` (fallback `MISTRAL_API_KEY`)
 - `--model` (default `mistral-ocr-latest`)
+- `--language` (optional BCP-47 tag; empty means detect from the book, falling back to `en`; an explicit tag such as `en` always wins)
+- `--title`, `--author`, `--publisher` (explicit metadata overrides)
 - `--table-format html|markdown`
 - `--extract-header true|false`
 - `--extract-footer true|false`

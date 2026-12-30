@@ -197,6 +197,56 @@ endobj
 }
 
 #[test]
+fn explicit_configured_language_overrides_pdf_info_language() {
+    let workspace = TestWorkspace::new("explicit-language");
+    let input_pdf = workspace.path("input/book.pdf");
+    let output_epub = workspace.path("output/book.epub");
+    let cache_dir = workspace.path("cache");
+
+    if let Some(parent) = input_pdf.parent() {
+        fs::create_dir_all(parent).expect("input directory should be created");
+    }
+
+    let pdf_bytes = br#"%PDF-1.4
+1 0 obj
+<< /Title (Metadata Title) /Lang (fr) >>
+endobj
+"#;
+    fs::write(&input_pdf, pdf_bytes).expect("input PDF fixture should be written");
+
+    let mut cfg = fixture_config(input_pdf, output_epub, cache_dir);
+    cfg.language = "en".to_string();
+    seed_cache_from_fixture(&cfg, pdf_bytes);
+
+    let summary = convert_pdf_to_epub(&cfg).expect("cached fixture conversion should succeed");
+    let mut archive = ZipArchive::new(File::open(&summary.output_path).expect("epub should exist"))
+        .expect("epub archive should be readable");
+    let content_opf = read_zip_entry(&mut archive, "OEBPS/content.opf");
+
+    assert!(content_opf.contains("<dc:language>en</dc:language>"));
+}
+
+#[test]
+fn rejects_invalid_configured_language_before_work() {
+    let workspace = TestWorkspace::new("invalid-language");
+    let input_pdf = workspace.path("input/book.pdf");
+    let output_epub = workspace.path("output/book.epub");
+    let cache_dir = workspace.path("cache");
+    fs::create_dir_all(input_pdf.parent().expect("input should have a parent"))
+        .expect("input directory should be created");
+    fs::write(&input_pdf, b"%PDF-1.4\n% Invalid language fixture\n")
+        .expect("input PDF fixture should be written");
+
+    let mut cfg = fixture_config(input_pdf, output_epub, cache_dir);
+    cfg.language = "not a language".to_string();
+    cfg.no_cache = true;
+
+    let error = convert_pdf_to_epub(&cfg).expect_err("invalid language should be rejected");
+    assert_eq!(error.kind, ErrorKind::BadArgs);
+    assert!(error.message.contains("Unsupported language"));
+}
+
+#[test]
 fn progress_callback_reports_expected_stage_sequence() {
     let workspace = TestWorkspace::new("progress-sequence");
     let input_pdf = workspace.path("input/book.pdf");
@@ -514,7 +564,7 @@ fn fixture_config(input_pdf: PathBuf, output_epub: PathBuf, cache_dir: PathBuf) 
         model: "mistral-ocr-latest".to_string(),
         title: None,
         author: None,
-        language: "en".to_string(),
+        language: String::new(),
         publisher: None,
         table_format: TableFormat::Html,
         extract_header: true,
