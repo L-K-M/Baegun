@@ -128,21 +128,37 @@ fn normalize_comic_to_rendered_book(
 
     let mut chapters = Vec::new();
     for page in pages {
-        let Some(image_path) = resolve_comic_page_image_path(page, &extracted_images.image_map)
-        else {
-            continue;
-        };
-
         let page_number = page.index + 1;
         let title = format!("Page {page_number}");
         let chapter_number = chapters.len() + 1;
+        let file_name = format!("chapter-{chapter_number:03}-page-{page_number:03}.xhtml");
+        let id = format!("chapter-{chapter_number:03}");
 
+        if let Some(image_path) = resolve_comic_page_image_path(
+            page,
+            &extracted_images.image_map,
+            &extracted_images.image_areas,
+        ) {
+            chapters.push(RenderedChapter {
+                id,
+                title: title.clone(),
+                file_name,
+                markdown: format!("![{title}]({image_path})"),
+                xhtml: render_comic_page_xhtml(&title, &language, &image_path),
+            });
+            continue;
+        }
+
+        let markdown = strip_markdown_images(page.markdown.clone())
+            .trim()
+            .to_owned();
+        let html_fragment = render_markdown_to_html(&markdown);
         chapters.push(RenderedChapter {
-            id: format!("chapter-{chapter_number:03}"),
+            id,
             title: title.clone(),
-            file_name: format!("chapter-{chapter_number:03}-page-{page_number:03}.xhtml"),
-            markdown: format!("![{title}]({image_path})"),
-            xhtml: render_comic_page_xhtml(&title, &language, &image_path),
+            file_name,
+            markdown,
+            xhtml: wrap_xhtml_document(&title, &language, &html_fragment),
         });
     }
 
@@ -177,6 +193,7 @@ fn normalize_comic_to_rendered_book(
 struct ExtractedImages {
     images: Vec<ImageAsset>,
     image_map: HashMap<String, String>,
+    image_areas: HashMap<String, u64>,
     cover_image: Option<String>,
 }
 
@@ -185,6 +202,7 @@ fn extract_images(pages: &[OcrPage], include_images: bool) -> Result<ExtractedIm
 
     let mut images = Vec::new();
     let mut image_map = HashMap::new();
+    let mut image_areas = HashMap::new();
     let mut cover_image = None;
     let mut seen_placeholders = HashSet::new();
     let mut used_filenames = HashSet::new();
@@ -213,6 +231,8 @@ fn extract_images(pages: &[OcrPage], include_images: bool) -> Result<ExtractedIm
 
             let file_name = unique_asset_name(&image.id, page.index, index, &mut used_filenames);
             let media_type = media_type_from_filename(&file_name).to_owned();
+            let area = image_bytes_area(&bytes);
+            image_areas.insert(image.id.clone(), area);
 
             if include_images {
                 image_map.insert(image.id.clone(), format!("../images/{file_name}"));
@@ -233,6 +253,7 @@ fn extract_images(pages: &[OcrPage], include_images: bool) -> Result<ExtractedIm
     Ok(ExtractedImages {
         images,
         image_map,
+        image_areas,
         cover_image,
     })
 }
@@ -405,11 +426,20 @@ fn strip_markdown_images(markdown: String) -> String {
 fn resolve_comic_page_image_path(
     page: &OcrPage,
     image_map: &HashMap<String, String>,
+    image_areas: &HashMap<String, u64>,
 ) -> Option<String> {
+    let mut best: Option<(u64, &str)> = None;
     for image in &page.images {
-        if let Some(mapped) = image_map.get(&image.id) {
-            return Some(mapped.clone());
+        let Some(mapped) = image_map.get(&image.id) else {
+            continue;
+        };
+        let area = image_areas.get(&image.id).copied().unwrap_or(0);
+        if best.is_none_or(|(best_area, _)| area > best_area) {
+            best = Some((area, mapped.as_str()));
         }
+    }
+    if let Some((_, mapped)) = best {
+        return Some(mapped.to_owned());
     }
 
     let first_markdown_target = first_markdown_image_target(&page.markdown)?;
@@ -420,6 +450,60 @@ fn resolve_comic_page_image_path(
             None
         }
     })
+}
+
+fn image_bytes_area(bytes: &[u8]) -> u64 {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.len() >= 24 {
+        let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        return u64::from(width) * u64::from(height);
+    }
+    if bytes.starts_with(&[0xff, 0xd8]) {
+        return jpeg_dimensions(bytes)
+            .map(|(width, height)| u64::from(width) * u64::from(height))
+            .unwrap_or(0);
+    }
+    0
+}
+
+fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let mut index = 2;
+    while index + 4 <= bytes.len() {
+        if bytes[index] != 0xff {
+            return None;
+        }
+        while index < bytes.len() && bytes[index] == 0xff {
+            index += 1;
+        }
+        let marker = *bytes.get(index)?;
+        index += 1;
+        if marker == 0xd9 || marker == 0xda {
+            return None;
+        }
+        if marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+            continue;
+        }
+        let length = usize::from(u16::from_be_bytes([
+            *bytes.get(index)?,
+            *bytes.get(index + 1)?,
+        ]));
+        if length < 2 || index + length > bytes.len() {
+            return None;
+        }
+        let is_sof = matches!(
+            marker,
+            0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf
+        );
+        if is_sof && length >= 7 {
+            let height = u16::from_be_bytes([bytes[index + 3], bytes[index + 4]]);
+            let width = u16::from_be_bytes([bytes[index + 5], bytes[index + 6]]);
+            if width > 0 && height > 0 {
+                return Some((u32::from(width), u32::from(height)));
+            }
+        }
+        index += length;
+    }
+    None
 }
 
 fn first_markdown_image_target(markdown: &str) -> Option<String> {
@@ -1050,8 +1134,53 @@ mod tests {
             String::from("img-1.png"),
             String::from("../images/img-1.png"),
         )]);
-        let resolved = resolve_comic_page_image_path(&page, &map);
+        let resolved = resolve_comic_page_image_path(
+            &page,
+            &map,
+            &HashMap::from([(String::from("img-1.png"), 100)]),
+        );
         assert_eq!(resolved.as_deref(), Some("../images/img-1.png"));
+    }
+
+    #[test]
+    fn comic_image_resolution_chooses_largest_image() {
+        let page = OcrPage {
+            index: 0,
+            markdown: String::from("![small](small.png)\n![large](large.png)"),
+            images: vec![
+                crate::models::OcrImage {
+                    id: String::from("small.png"),
+                    image_base64: Some(String::from("AAA=")),
+                    extra: HashMap::new(),
+                },
+                crate::models::OcrImage {
+                    id: String::from("large.png"),
+                    image_base64: Some(String::from("AAA=")),
+                    extra: HashMap::new(),
+                },
+            ],
+            tables: Vec::new(),
+            hyperlinks: Vec::new(),
+            header: None,
+            footer: None,
+            dimensions: None,
+        };
+        let map = HashMap::from([
+            (
+                String::from("small.png"),
+                String::from("../images/small.png"),
+            ),
+            (
+                String::from("large.png"),
+                String::from("../images/large.png"),
+            ),
+        ]);
+        let areas = HashMap::from([
+            (String::from("small.png"), 1_000),
+            (String::from("large.png"), 90_000),
+        ]);
+        let resolved = resolve_comic_page_image_path(&page, &map, &areas);
+        assert_eq!(resolved.as_deref(), Some("../images/large.png"));
     }
 
     #[test]
@@ -1067,7 +1196,7 @@ mod tests {
             dimensions: None,
         };
 
-        let resolved = resolve_comic_page_image_path(&page, &HashMap::new());
+        let resolved = resolve_comic_page_image_path(&page, &HashMap::new(), &HashMap::new());
         assert_eq!(resolved.as_deref(), Some("../images/page-002.jpg"));
     }
 }

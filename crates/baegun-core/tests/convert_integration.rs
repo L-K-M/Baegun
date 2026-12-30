@@ -105,6 +105,58 @@ fn converts_cached_ocr_fixture_to_epub() {
 }
 
 #[test]
+fn pdf_comic_keeps_text_pages_and_uses_page_images() {
+    use base64::engine::general_purpose::STANDARD as BASE64;
+    use base64::Engine;
+
+    let workspace = TestWorkspace::new("pdf-comic-text-page");
+    let input_pdf = workspace.path("input/comic.pdf");
+    let output_epub = workspace.path("output/comic.epub");
+    let cache_dir = workspace.path("cache");
+    fs::create_dir_all(input_pdf.parent().expect("input parent should exist"))
+        .expect("input directory should be created");
+
+    let pdf_bytes = b"%PDF-1.4\n% Baegun comic fixture\n";
+    fs::write(&input_pdf, pdf_bytes).expect("input PDF fixture should be written");
+    let encoded = BASE64.encode(png_with_text("page", "IMG"));
+    let fixture = format!(
+        r#"{{
+  "pages": [
+    {{
+      "index": 0,
+      "markdown": "![img-001.png](img-001.png)",
+      "images": [{{"id": "img-001.png", "image_base64": "{encoded}"}}]
+    }},
+    {{
+      "index": 1,
+      "markdown": "To be continued on the next page",
+      "images": []
+    }}
+  ]
+}}"#
+    );
+    let mut cfg = fixture_config(input_pdf, output_epub.clone(), cache_dir);
+    cfg.comic_mode = true;
+    seed_cache_json(&cfg, pdf_bytes, &fixture);
+
+    let summary = convert_pdf_to_epub(&cfg).expect("cached comic conversion should succeed");
+    assert_eq!(summary.pages_processed, 2);
+    assert_eq!(summary.chapters, 2);
+    assert_eq!(summary.images, 1);
+
+    let mut archive = ZipArchive::new(File::open(&output_epub).expect("EPUB should exist"))
+        .expect("EPUB should be readable");
+    let names = zip_entry_names(&mut archive);
+    let text_chapter = names
+        .iter()
+        .find(|name| name.starts_with("OEBPS/text/chapter-002-"))
+        .expect("text-only comic page should be kept as a chapter");
+    let chapter = read_zip_entry(&mut archive, text_chapter);
+    assert!(chapter.contains("To be continued on the next page"));
+    assert!(chapter.contains("Page 2"));
+}
+
+#[test]
 fn disabled_body_images_still_uses_first_page_image_as_cover() {
     let workspace = TestWorkspace::new("cover-without-body-images");
     let input_pdf = workspace.path("input/book.pdf");
