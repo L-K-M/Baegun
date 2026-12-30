@@ -445,59 +445,49 @@ fn split_into_chapters(markdown: &str) -> Vec<(String, String)> {
     }
 
     let heading_candidates = collect_heading_candidates(&lines);
-    let mut boundaries = choose_split_boundaries(&heading_candidates);
-
-    if boundaries.is_empty() {
-        boundaries = collect_chapter_line_boundaries(&lines);
-    }
+    let selected = choose_split_boundaries(&heading_candidates);
+    let boundaries = if selected.is_empty() {
+        collect_chapter_line_boundaries(&lines)
+            .into_iter()
+            .map(PreparedBoundary::from_plain)
+            .collect::<Vec<_>>()
+    } else {
+        coalesce_boundaries(&lines, &heading_candidates, selected)
+    };
 
     if boundaries.is_empty() {
         return vec![(String::from("Document"), markdown.trim().to_owned())];
     }
 
-    boundaries.sort_by_key(|boundary| boundary.start_line);
-    boundaries.dedup_by_key(|boundary| boundary.start_line);
-
     let mut chapters: Vec<(String, String)> = Vec::new();
-    let mut current_title = String::from("Introduction");
-    let mut cursor = 0_usize;
 
-    for boundary in &boundaries {
-        if boundary.start_line > cursor {
-            let chunk = join_lines_trimmed(&lines[cursor..boundary.start_line]);
-            if !chunk.is_empty() {
-                chapters.push((current_title.clone(), chunk));
-            }
+    let first_start = boundaries[0].start_line;
+    if first_start > 0 {
+        let chunk = lines[0..first_start].join("\n");
+        let chunk = chunk.trim();
+        if !chunk.is_empty() {
+            let preamble_title = heading_candidates
+                .iter()
+                .find(|candidate| candidate.start_line < first_start)
+                .map(|candidate| candidate.title.clone())
+                .unwrap_or_else(|| String::from("Introduction"));
+            chapters.push((preamble_title, chunk.to_owned()));
         }
-
-        current_title = boundary.title.clone();
-        cursor = boundary.start_line;
     }
 
-    if cursor < lines.len() {
-        let chunk = join_lines_trimmed(&lines[cursor..]);
+    for (index, boundary) in boundaries.iter().enumerate() {
+        let next_start = boundaries
+            .get(index + 1)
+            .map(|next| next.start_line)
+            .unwrap_or(lines.len());
+        let chunk = chapter_markdown(&lines, boundary, next_start);
         if !chunk.is_empty() {
-            chapters.push((current_title, chunk));
+            chapters.push((boundary.title.clone(), chunk));
         }
     }
 
     if chapters.is_empty() {
         return vec![(String::from("Document"), markdown.trim().to_owned())];
-    }
-
-    if chapters.len() >= 3 {
-        let trailing_chars = chapters
-            .last()
-            .map(|(_, chunk)| chunk.chars().count())
-            .unwrap_or(0);
-        if trailing_chars < 400 {
-            if let Some((_, trailing)) = chapters.pop() {
-                if let Some((_, previous)) = chapters.last_mut() {
-                    previous.push_str("\n\n");
-                    previous.push_str(&trailing);
-                }
-            }
-        }
     }
 
     chapters
@@ -506,8 +496,28 @@ fn split_into_chapters(markdown: &str) -> Vec<(String, String)> {
 #[derive(Debug, Clone)]
 struct ChapterBoundary {
     start_line: usize,
+    end_line: usize,
     level: u8,
     title: String,
+}
+
+#[derive(Debug, Clone)]
+struct PreparedBoundary {
+    start_line: usize,
+    consumed_end: usize,
+    title: String,
+    replacement: Option<String>,
+}
+
+impl PreparedBoundary {
+    fn from_plain(boundary: ChapterBoundary) -> Self {
+        Self {
+            start_line: boundary.start_line,
+            consumed_end: boundary.end_line,
+            title: boundary.title,
+            replacement: None,
+        }
+    }
 }
 
 fn collect_heading_candidates(lines: &[&str]) -> Vec<ChapterBoundary> {
@@ -533,6 +543,7 @@ fn collect_heading_candidates(lines: &[&str]) -> Vec<ChapterBoundary> {
                 if !title.is_empty() {
                     boundaries.push(ChapterBoundary {
                         start_line: index,
+                        end_line: index + 1,
                         level,
                         title,
                     });
@@ -553,6 +564,7 @@ fn collect_heading_candidates(lines: &[&str]) -> Vec<ChapterBoundary> {
                         if !title.is_empty() {
                             boundaries.push(ChapterBoundary {
                                 start_line: index,
+                                end_line: index + 2,
                                 level,
                                 title,
                             });
@@ -575,27 +587,141 @@ fn choose_split_boundaries(candidates: &[ChapterBoundary]) -> Vec<ChapterBoundar
         return Vec::new();
     }
 
-    if candidates.iter().any(|boundary| boundary.level == 1) {
-        return candidates
+    // Prefer the shallowest heading level that actually repeats, so a single book
+    // title does not suppress the chapter headings below it.
+    for level in 1..=6_u8 {
+        let matching = candidates
             .iter()
-            .filter(|boundary| boundary.level == 1)
+            .filter(|boundary| boundary.level == level)
             .cloned()
-            .collect();
+            .collect::<Vec<_>>();
+        if matching.len() >= 2 {
+            return matching;
+        }
     }
 
-    let level_two_count = candidates
+    // A single heading still gives the document a real title/start boundary.
+    let shallowest = candidates
         .iter()
-        .filter(|boundary| boundary.level == 2)
-        .count();
-    if level_two_count >= 2 {
-        return candidates
+        .map(|boundary| boundary.level)
+        .min()
+        .unwrap_or(1);
+    candidates
+        .iter()
+        .filter(|boundary| boundary.level == shallowest)
+        .cloned()
+        .collect()
+}
+
+fn coalesce_boundaries(
+    lines: &[&str],
+    all_candidates: &[ChapterBoundary],
+    selected: Vec<ChapterBoundary>,
+) -> Vec<PreparedBoundary> {
+    let mut sorted = selected;
+    sorted.sort_by_key(|boundary| boundary.start_line);
+    sorted.dedup_by_key(|boundary| boundary.start_line);
+
+    let mut prepared = Vec::with_capacity(sorted.len());
+    let mut index = 0_usize;
+
+    while index < sorted.len() {
+        let base = sorted[index].clone();
+        let mut title = base.title.clone();
+        let mut consumed_end = base.end_line;
+        let mut absorbed = 0_usize;
+        let chapter_like = looks_like_chapter_number(&base.title);
+
+        while let Some(next) = all_candidates
             .iter()
-            .filter(|boundary| boundary.level == 2)
-            .cloned()
-            .collect();
+            .find(|candidate| candidate.start_line >= consumed_end)
+        {
+            if !lines_between_are_blank(lines, consumed_end, next.start_line) {
+                break;
+            }
+
+            if next.level > base.level && chapter_like {
+                let separator = if title.ends_with(':') { " " } else { ": " };
+                title = format!("{title}{separator}{}", next.title);
+                consumed_end = next.end_line;
+                continue;
+            }
+
+            break;
+        }
+
+        // Same-level adjacent headings (for example a title split over two headings)
+        // belong to one title page, not two chapters.
+        while let Some(next) = sorted.get(index + absorbed + 1) {
+            if next.level != base.level {
+                break;
+            }
+            if next.start_line < consumed_end
+                || !lines_between_are_blank(lines, consumed_end, next.start_line)
+            {
+                break;
+            }
+            title = format!("{} {}", title.trim_end(), next.title.trim());
+            consumed_end = next.end_line;
+            absorbed += 1;
+        }
+
+        let replacement = if title != base.title || consumed_end > base.end_line {
+            Some(format!("{} {}", "#".repeat(base.level as usize), title))
+        } else {
+            None
+        };
+
+        prepared.push(PreparedBoundary {
+            start_line: base.start_line,
+            consumed_end,
+            title,
+            replacement,
+        });
+        index += 1 + absorbed;
     }
 
-    Vec::new()
+    prepared
+}
+
+fn chapter_markdown(lines: &[&str], boundary: &PreparedBoundary, next_start: usize) -> String {
+    if let Some(replacement) = &boundary.replacement {
+        let end = next_start.min(lines.len());
+        let rest_start = boundary.consumed_end.min(end);
+        let rest = lines[rest_start..end].join("\n");
+        let rest = rest.trim();
+        if rest.is_empty() {
+            return replacement.clone();
+        }
+        return format!("{replacement}\n\n{rest}");
+    }
+
+    let end = next_start.min(lines.len());
+    let start = boundary.start_line.min(end);
+    lines[start..end].join("\n").trim().to_owned()
+}
+
+fn lines_between_are_blank(lines: &[&str], from: usize, to: usize) -> bool {
+    if from >= to {
+        return true;
+    }
+    lines
+        .get(from..to)
+        .map(|slice| slice.iter().all(|line| line.trim().is_empty()))
+        .unwrap_or(false)
+}
+
+fn looks_like_chapter_number(title: &str) -> bool {
+    let patterns = [
+        r"(?i)^(?:chapter|part|book|section|kapitel|teil|chapitre|partie|cap[ií]tulo|capitolo|глава|часть)\s+(?:\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|first|second|third)\b",
+        r"^(?:الفصل|الباب|الجزء)\s+\S+",
+        r"^第\s*[0-9零一二三四五六七八九十百千]+\s*[章回节部篇]",
+    ];
+    patterns.iter().any(|pattern| {
+        Regex::new(pattern)
+            .map(|regex| regex.is_match(title.trim()))
+            .unwrap_or(false)
+    })
 }
 
 fn collect_chapter_line_boundaries(lines: &[&str]) -> Vec<ChapterBoundary> {
@@ -623,6 +749,7 @@ fn collect_chapter_line_boundaries(lines: &[&str]) -> Vec<ChapterBoundary> {
 
         boundaries.push(ChapterBoundary {
             start_line: index,
+            end_line: index + 1,
             level: 1,
             title: sanitize_heading_title(trimmed),
         });
@@ -637,10 +764,6 @@ fn collect_chapter_line_boundaries(lines: &[&str]) -> Vec<ChapterBoundary> {
 
 fn sanitize_heading_title(value: &str) -> String {
     value.trim().trim_matches('#').trim().to_owned()
-}
-
-fn join_lines_trimmed(lines: &[&str]) -> String {
-    lines.join("\n").trim().to_owned()
 }
 
 fn render_markdown_to_html(markdown: &str) -> String {
@@ -950,6 +1073,75 @@ mod tests {
         assert_eq!(chapters.len(), 2);
         assert_eq!(chapters[0].0, "CHAPTER 1");
         assert_eq!(chapters[1].0, "CHAPTER 2");
+    }
+
+    #[test]
+    fn split_uses_repeated_h2_when_single_h1_is_the_book_title() {
+        let markdown = "preprint line\n\n# Quiet Lanes\n\nby M. Oduya\n\n## Abstract\nAbstract body.\n\n## 1 Introduction\nIntro body.\n\n## 2 Method\nMethod body.";
+
+        let chapters = split_into_chapters(markdown);
+        let titles = chapters
+            .iter()
+            .map(|(title, _)| title.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            titles,
+            vec!["Quiet Lanes", "Abstract", "1 Introduction", "2 Method"]
+        );
+        assert!(chapters[0].1.contains("preprint line"));
+        assert!(chapters[0].1.contains("# Quiet Lanes"));
+        assert!(!chapters[0].1.contains("Abstract body."));
+    }
+
+    #[test]
+    fn split_preserves_short_explicit_final_chapter() {
+        let markdown = "# One\nBody one.\n\n# Two\nBody two.\n\n# Three\nThe end.";
+
+        let chapters = split_into_chapters(markdown);
+        assert_eq!(chapters.len(), 3);
+        assert_eq!(chapters[2].0, "Three");
+        assert!(chapters[2].1.contains("The end."));
+        assert!(!chapters[1].1.contains("The end."));
+    }
+
+    #[test]
+    fn split_merges_adjacent_title_headings_into_one_title_page() {
+        let markdown = "# ALICE'S ADVENTURES\n\n# IN WONDERLAND\n\nBY LEWIS CARROLL";
+
+        let chapters = split_into_chapters(markdown);
+        assert_eq!(chapters.len(), 1);
+        assert_eq!(chapters[0].0, "ALICE'S ADVENTURES IN WONDERLAND");
+        assert!(chapters[0]
+            .1
+            .starts_with("# ALICE'S ADVENTURES IN WONDERLAND"));
+        assert!(!chapters[0].1.contains("# IN WONDERLAND"));
+        assert!(chapters[0].1.contains("BY LEWIS CARROLL"));
+    }
+
+    #[test]
+    fn split_combines_chapter_number_and_name() {
+        let markdown =
+            "# CHAPTER I\n\n## DOWN THE RABBIT-HOLE\n\nALICE was beginning to get very tired.";
+
+        let chapters = split_into_chapters(markdown);
+        assert_eq!(chapters.len(), 1);
+        assert_eq!(chapters[0].0, "CHAPTER I: DOWN THE RABBIT-HOLE");
+        assert!(chapters[0]
+            .1
+            .starts_with("# CHAPTER I: DOWN THE RABBIT-HOLE"));
+        assert!(!chapters[0].1.contains("## DOWN THE RABBIT-HOLE"));
+        assert!(chapters[0].1.contains("ALICE was beginning"));
+    }
+
+    #[test]
+    fn split_keeps_recipe_subheading_separate_from_section_heading() {
+        let markdown = "# BREAD\n\n## Golden Corn Cake\n\n- flour\n- milk";
+
+        let chapters = split_into_chapters(markdown);
+        assert_eq!(chapters.len(), 1);
+        assert_eq!(chapters[0].0, "BREAD");
+        assert!(chapters[0].1.contains("# BREAD"));
+        assert!(chapters[0].1.contains("## Golden Corn Cake"));
     }
 
     #[test]
