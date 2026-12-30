@@ -102,6 +102,16 @@ Common options:
 | `--quiet` | Suppress all non-error output. |
 | `--verbose` | Print extra diagnostic information during conversion. |
 
+Cache management:
+
+```bash
+baegun cache stats [--cache-dir PATH]
+baegun cache list [--cache-dir PATH]
+baegun cache clear [--cache-dir PATH]
+```
+
+OCR cache files are written atomically with owner-only permissions where supported, and the cache is kept under a 512 MiB limit (override with `BAEGUN_CACHE_MAX_BYTES`) by removing the oldest generated entries first. A corrupt entry is treated as a cache miss, and a failed cache write is reported as a warning without discarding the converted book.
+
 Input type is selected from a case-insensitive `.pdf` or `.cbz` extension and validated against the file signature. `convert-batch` discovers both formats, preserves relative folder structure for recursive runs (for example `input/nested/a.cbz` -> `output/nested/a.epub`), and suffixes case-insensitive output-name collisions. A PDF only needs an API key on an OCR cache miss; CBZ never uses OCR or the cache.
 
 CBZ archives are read in place without extraction. Baegun rejects encrypted entries, symlinks and other non-regular entries, unsafe paths, duplicate root `ComicInfo.xml`, malformed supported images, excessive entry/page counts, entries over 100 MiB actually expanded, archives over 2 GiB actually expanded, and observed expansion ratios over 1000:1. Reads are bounded independently of declared expanded sizes and accepted entries are consumed through EOF so ZIP CRC checks run. Images are capped at 100,000 pixels per axis, 100 million total pixels, and 512 MiB decoded output. Directories, `__MACOSX`, `.DS_Store`, `Thumbs.db`, and Apple resource forks are ignored.
@@ -110,7 +120,7 @@ CBZ archives are read in place without extraction. Baegun rejects encrypted entr
 
 - Use **Add Books** or drag and drop to queue PDF and CBZ files.
 - Open `Settings...` to set your Mistral API key and conversion toggles (`Include images`, `PDF comic mode`, `Run epubcheck`). The API key is required only while pending PDFs exist.
-- Desktop PDF conversions store OCR cache files in the operating system's app cache directory. CBZ conversion is local and emits no OCR/cache progress stage.
+- Desktop PDF conversions store OCR cache files in the operating system's app cache directory. CBZ conversion is local and emits no OCR/cache progress stage. Cache write failures are reported as warnings while the converted book is kept.
 - When `Run epubcheck` is enabled, the desktop app resolves `epubcheck` from `PATH`, bundled resources, common Homebrew/MacPorts locations, or `EPUBCHECK_BIN`.
 - `PDF comic mode` emits one image-first EPUB chapter per PDF page using OCR image payloads. CBZ always emits fixed-layout image pages.
 - The queue supports per-file removal, and the conversion progress modal supports canceling the remaining queue after the current file finishes.

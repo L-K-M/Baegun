@@ -1,6 +1,6 @@
 use baegun_core::{
-    convert_to_epub, detect_source_format, BaegunError, ConvertConfig, ConvertSummary, ErrorKind,
-    SourceFormat, TableFormat,
+    cache_stats, clear_cache, convert_to_epub, detect_source_format, list_cache_entries,
+    BaegunError, ConvertConfig, ConvertSummary, ErrorKind, SourceFormat, TableFormat,
 };
 use clap::{ArgAction, Args, Parser, Subcommand};
 use std::collections::HashSet;
@@ -23,6 +23,8 @@ enum Commands {
     Convert(ConvertArgs),
     #[command(name = "convert-batch")]
     ConvertBatch(ConvertBatchArgs),
+    /// Inspect or clear cached PDF OCR results and generated metadata
+    Cache(CacheArgs),
 }
 
 #[derive(Debug, Args)]
@@ -48,6 +50,25 @@ struct ConvertBatchArgs {
 
     #[command(flatten)]
     options: CommonConvertArgs,
+}
+
+#[derive(Debug, Args)]
+struct CacheArgs {
+    #[arg(long = "cache-dir", default_value = ".baegun-cache")]
+    cache_dir: PathBuf,
+
+    #[command(subcommand)]
+    command: Option<CacheCommand>,
+}
+
+#[derive(Debug, Subcommand)]
+enum CacheCommand {
+    /// Show cache directory, entry counts and size
+    Stats,
+    /// List cached entries, newest first
+    List,
+    /// Remove generated cache entries
+    Clear,
 }
 
 #[derive(Debug, Args, Clone)]
@@ -123,6 +144,7 @@ fn main() {
     let result = match cli.command {
         Commands::Convert(args) => run_convert(args),
         Commands::ConvertBatch(args) => run_convert_batch(args),
+        Commands::Cache(args) => run_cache(args),
     };
 
     match result {
@@ -311,6 +333,76 @@ fn run_convert_batch(args: ConvertBatchArgs) -> Result<(), BaegunError> {
     }
 }
 
+fn run_cache(args: CacheArgs) -> Result<(), BaegunError> {
+    match args.command.unwrap_or(CacheCommand::Stats) {
+        CacheCommand::Stats => {
+            let stats = cache_stats(&args.cache_dir);
+            println!("Cache directory: {}", args.cache_dir.display());
+            if stats.entries == 0 {
+                println!("Entries: 0");
+            } else {
+                println!(
+                    "Entries: {} ({} OCR, {} metadata)",
+                    stats.entries, stats.ocr_entries, stats.metadata_entries
+                );
+            }
+            println!(
+                "Size: {} of {} limit",
+                format_bytes(stats.total_bytes),
+                format_bytes(stats.limit_bytes)
+            );
+            Ok(())
+        }
+        CacheCommand::List => {
+            let entries = list_cache_entries(&args.cache_dir)?;
+            if entries.is_empty() {
+                println!("Cache is empty: {}", args.cache_dir.display());
+                return Ok(());
+            }
+            println!("SIZE\tMODIFIED\tKIND\tFILE");
+            for entry in entries {
+                println!(
+                    "{}\t{}\t{}\t{}",
+                    format_bytes(entry.size_bytes),
+                    entry.modified.as_deref().unwrap_or("-"),
+                    entry.kind.label(),
+                    entry.file_name
+                );
+            }
+            Ok(())
+        }
+        CacheCommand::Clear => {
+            let summary = clear_cache(&args.cache_dir)?;
+            if summary.removed_files == 0 {
+                println!("Cache was already empty: {}", args.cache_dir.display());
+            } else {
+                println!(
+                    "Removed {} cache file(s), freed {}.",
+                    summary.removed_files,
+                    format_bytes(summary.freed_bytes)
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    let value = bytes as f64;
+    if value >= GIB {
+        format!("{:.2} GiB", value / GIB)
+    } else if value >= MIB {
+        format!("{:.1} MiB", value / MIB)
+    } else if value >= KIB {
+        format!("{:.1} KiB", value / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 fn build_config(
     input_pdf: PathBuf,
     output_epub: PathBuf,
@@ -391,6 +483,9 @@ fn run_single_conversion(cfg: &ConvertConfig) -> Result<ConvertSummary, BaegunEr
                 "Validation: passed={}, warnings={}, errors={}",
                 validation.passed, validation.warnings, validation.errors
             );
+        }
+        for warning in &summary.warnings {
+            eprintln!("Warning: {warning}");
         }
     }
 

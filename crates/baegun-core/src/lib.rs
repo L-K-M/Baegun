@@ -9,6 +9,10 @@ mod normalize;
 mod output;
 mod validate;
 
+pub use cache::{
+    cache_stats, clear_cache, list_cache_entries, CacheClearSummary, CacheEntryInfo,
+    CacheEntryKind, CacheStats,
+};
 pub use errors::{BaegunError, ErrorKind, Result};
 pub use models::{
     BookMetadata, ConvertConfig, ConvertProgress, ConvertStage, ConvertSummary, MistralOcrResponse,
@@ -156,6 +160,7 @@ where
         None,
     );
 
+    let mut warnings = Vec::new();
     let cache_key = cache::compute_cache_key(cfg, &pdf_bytes);
     let (ocr_payload, cache_hit) = if let Some(cached) = cache::load_cached_ocr(cfg, &cache_key)? {
         emit_progress(
@@ -184,7 +189,7 @@ where
         );
 
         let fresh = mistral::run_mistral_ocr(cfg, &pdf_bytes, source_filename)?;
-        cache::store_cached_ocr(cfg, &cache_key, &fresh)?;
+        store_fresh_ocr_cache(cfg, &cache_key, &fresh, &mut warnings);
         (fresh, false)
     };
 
@@ -287,6 +292,7 @@ where
         chapters: rendered.chapters.len(),
         images: rendered.images.len(),
         cache_hit,
+        warnings,
         validation,
     };
 
@@ -360,6 +366,7 @@ where
         chapters: rendered.chapters.len(),
         images: rendered.images.len(),
         cache_hit: false,
+        warnings: Vec::new(),
         validation,
     };
     emit_progress(
@@ -371,6 +378,20 @@ where
         Some(false),
     );
     Ok(summary)
+}
+
+fn store_fresh_ocr_cache(
+    cfg: &ConvertConfig,
+    cache_key: &str,
+    payload: &MistralOcrResponse,
+    warnings: &mut Vec<String>,
+) {
+    if let Err(error) = cache::store_cached_ocr(cfg, cache_key, payload) {
+        warnings.push(format!(
+            "The OCR result could not be cached ({}). The book was still converted, but the next run will not reuse this result.",
+            error.message
+        ));
+    }
 }
 
 fn emit_progress<F>(
@@ -390,4 +411,65 @@ fn emit_progress<F>(
         message: message.to_string(),
         cache_hit,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{store_fresh_ocr_cache, ConvertConfig, MistralOcrResponse, TableFormat};
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn config_with_cache(cache_dir: PathBuf) -> ConvertConfig {
+        ConvertConfig {
+            input_pdf: PathBuf::from("in.pdf"),
+            output_epub: PathBuf::from("out.epub"),
+            api_key: None,
+            model: "mistral-ocr-latest".to_string(),
+            title: None,
+            author: None,
+            language: "en".to_string(),
+            publisher: None,
+            table_format: TableFormat::Html,
+            extract_header: true,
+            extract_footer: true,
+            include_images: true,
+            comic_mode: false,
+            cache_dir,
+            no_cache: false,
+            validate: false,
+            epubcheck_bin: "epubcheck".to_string(),
+            keep_remote_file: false,
+            fail_on_warn: false,
+            debug_dir: None,
+            quiet: true,
+            verbose: false,
+        }
+    }
+
+    #[test]
+    fn failed_cache_write_becomes_warning_instead_of_error() {
+        let root = std::env::temp_dir().join(format!(
+            "baegun-cache-warning-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let cache_path = root.join("cache-is-a-file");
+        fs::write(&cache_path, b"not a directory").unwrap();
+        let cfg = config_with_cache(cache_path);
+        let payload: MistralOcrResponse = serde_json::from_value(serde_json::json!({
+            "pages": [{"index": 0, "markdown": "paid page"}]
+        }))
+        .unwrap();
+
+        let mut warnings = Vec::new();
+        store_fresh_ocr_cache(&cfg, "key", &payload, &mut warnings);
+
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("could not be cached"));
+        let _ = fs::remove_dir_all(root);
+    }
 }
