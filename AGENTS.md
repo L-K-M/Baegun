@@ -25,7 +25,7 @@ No Python runtime or Tk GUI remains in the main architecture.
 - Input and output paths that identify the same filesystem file are rejected before cache or network work, before temporary-file creation, and immediately before publication, including noncanonical, symlink, and hard-link aliases where supported.
 - EPUB output is staged in a securely created temporary file in the destination directory, optionally validated there, and atomically replaces the destination only after success on supported Unix and Windows platforms.
 - Packaging, validation, and atomic-publication errors preserve an existing destination and clean up the temporary output.
-- In the desktop app, API key entry and conversion toggles (`Include images`, `PDF comic mode`, `Run epubcheck`) live in `Settings...`; a key is required only when pending PDFs exist.
+- In the desktop app, API key entry and conversion toggles (`Include images`, `PDF comic mode`, `Run epubcheck`, `Cache OCR results on this computer`) live in `Settings...`; a key is required only when pending PDFs exist. Settings edit a draft that is saved on Save and discarded on Cancel, Escape, or backdrop click; disabling OCR caching passes `no_cache`.
 - The desktop app Settings dialog includes a shortcut link to the Mistral API key page.
 - After at least one successful conversion, the desktop app can open the selected target output folder.
 - During desktop conversions, backend stage progress events are emitted and shown in the progress modal. PDF uses input, OCR, normalize, package, optional validate, and complete; CBZ omits OCR/cache work.
