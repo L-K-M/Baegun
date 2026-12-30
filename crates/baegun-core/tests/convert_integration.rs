@@ -267,6 +267,21 @@ fn rejects_exact_same_input_and_output_without_changing_source() {
 }
 
 #[test]
+fn rejects_cbz_as_its_own_output_without_changing_it() {
+    let workspace = TestWorkspace::new("cbz-same-path");
+    let input_cbz = workspace.path("book.cbz");
+    write_cbz(&input_cbz, &[("1.png", &png_with_text("page", "ONE"))]);
+    let cbz_bytes = fs::read(&input_cbz).expect("CBZ should be readable");
+
+    assert_same_file_rejected(
+        input_cbz.clone(),
+        input_cbz,
+        workspace.path("cache"),
+        &cbz_bytes,
+    );
+}
+
+#[test]
 fn rejects_noncanonical_input_alias_without_changing_source() {
     let workspace = TestWorkspace::new("noncanonical-alias");
     let input_dir = workspace.path("input");
@@ -345,7 +360,7 @@ fn assert_same_file_rejected(
     cfg.no_cache = true;
     cfg.api_key = None;
 
-    let error = convert_pdf_to_epub(&cfg)
+    let error = convert_to_epub(&cfg)
         .expect_err("filesystem-identical input and output should be rejected");
     assert_eq!(error.kind, ErrorKind::BadArgs);
     assert!(error.message.contains("same filesystem file"));
