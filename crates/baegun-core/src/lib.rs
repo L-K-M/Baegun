@@ -6,6 +6,7 @@ mod metadata;
 mod mistral;
 mod models;
 mod normalize;
+mod notes;
 mod output;
 mod validate;
 
