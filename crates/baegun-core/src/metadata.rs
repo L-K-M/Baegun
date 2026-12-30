@@ -79,18 +79,21 @@ fn merge_metadata(
     push_subjects(&mut subjects, pdf_metadata.subjects);
     push_subjects(&mut subjects, llm_metadata.subjects);
 
+    // Order per value: explicit config, the document's own PDF Info/XMP claim
+    // (after rejecting office/file-name junk), model metadata, and only then the
+    // weak guess from the first cover lines.
     BookMetadata {
         title: first_non_empty([
             cfg.title.clone(),
-            cover_metadata.title,
             pdf_metadata.title,
             llm_metadata.title,
+            cover_metadata.title,
         ]),
         author: first_non_empty([
             cfg.author.clone(),
-            cover_metadata.author,
             pdf_metadata.author,
             llm_metadata.author,
+            cover_metadata.author,
         ]),
         language: resolve_language(cfg, pdf_metadata.language, llm_metadata.language),
         publisher: first_non_empty([
@@ -123,9 +126,11 @@ fn extract_pdf_metadata(pdf_bytes: &[u8]) -> BookMetadata {
     let pdf_text = String::from_utf8_lossy(pdf_bytes);
     let mut metadata = BookMetadata {
         title: find_pdf_info_string(&pdf_text, "Title")
-            .or_else(|| find_xml_text(&pdf_text, "dc:title")),
+            .or_else(|| find_xml_text(&pdf_text, "dc:title"))
+            .filter(|title| !is_junk_pdf_title(title)),
         author: find_pdf_info_string(&pdf_text, "Author")
-            .or_else(|| find_xml_text(&pdf_text, "dc:creator")),
+            .or_else(|| find_xml_text(&pdf_text, "dc:creator"))
+            .filter(|author| !is_junk_pdf_author(author)),
         language: find_pdf_info_string(&pdf_text, "Lang")
             .or_else(|| find_xml_text(&pdf_text, "dc:language")),
         publisher: find_pdf_info_string(&pdf_text, "Publisher")
@@ -160,7 +165,13 @@ fn infer_ocr_cover_metadata(ocr_payload: &MistralOcrResponse) -> BookMetadata {
     }
 }
 
-fn cover_candidate_lines(ocr_payload: &MistralOcrResponse) -> Vec<String> {
+#[derive(Debug, Clone)]
+struct CoverLine {
+    text: String,
+    is_heading: bool,
+}
+
+fn cover_candidate_lines(ocr_payload: &MistralOcrResponse) -> Vec<CoverLine> {
     let mut pages = ocr_payload.pages.iter().collect::<Vec<_>>();
     pages.sort_by_key(|page| page.index);
 
@@ -173,38 +184,74 @@ fn cover_candidate_lines(ocr_payload: &MistralOcrResponse) -> Vec<String> {
         .collect()
 }
 
-fn infer_cover_title(lines: &[String]) -> Option<String> {
+fn infer_cover_title(lines: &[CoverLine]) -> Option<String> {
+    // Headings are the strongest signal on a title page. Join consecutive
+    // heading lines so a title split over two lines is kept whole.
+    if let Some(start) = lines.iter().position(|line| {
+        line.is_heading && !is_cover_noise(&line.text) && !is_salutation_line(&line.text)
+    }) {
+        let mut parts = Vec::new();
+        for line in &lines[start..] {
+            if !line.is_heading || is_cover_noise(&line.text) || is_salutation_line(&line.text) {
+                break;
+            }
+            parts.push(line.text.clone());
+            if parts.len() >= 3 {
+                break;
+            }
+        }
+        if let Some(title) = clean_metadata_value(&parts.join(" ")) {
+            return Some(title);
+        }
+    }
+
     lines
         .iter()
-        .find(|line| !is_author_marker_line(line) && !is_cover_noise(line))
-        .and_then(|line| clean_metadata_value(line))
+        .find(|line| {
+            !line.is_heading
+                && !is_author_marker_line(&line.text)
+                && !is_salutation_line(&line.text)
+                && !is_closing_line(&line.text)
+                && !is_signature_line(&line.text)
+                && !is_cover_noise(&line.text)
+        })
+        .and_then(|line| clean_metadata_value(&line.text))
 }
 
-fn infer_cover_author(lines: &[String], title: Option<&str>) -> Option<String> {
-    if let Some(author) = lines.iter().find_map(|line| author_from_marker_line(line)) {
+fn infer_cover_author(lines: &[CoverLine], title: Option<&str>) -> Option<String> {
+    if let Some(author) = lines
+        .iter()
+        .find_map(|line| author_from_marker_line(&line.text))
+    {
+        return Some(author);
+    }
+
+    if let Some(author) = infer_signature_author(lines) {
         return Some(author);
     }
 
     let start = title
-        .and_then(|title| lines.iter().position(|line| line == title))
+        .and_then(|title| lines.iter().position(|line| line.text == title))
         .map(|index| index + 1)
         .unwrap_or(1);
 
     lines
         .iter()
         .skip(start)
-        .take(6)
-        .find(|line| looks_like_person_name(line))
-        .and_then(|line| clean_metadata_value(line))
+        .take(8)
+        .find(|line| !line.is_heading && looks_like_person_name(&line.text))
+        .and_then(|line| clean_author_value(&line.text))
 }
 
-fn clean_cover_line(raw: &str) -> Option<String> {
+fn clean_cover_line(raw: &str) -> Option<CoverLine> {
     let mut line = raw.trim();
     if line.is_empty() || line.starts_with("![") || line.starts_with('|') {
         return None;
     }
 
+    let mut is_heading = false;
     while let Some(stripped) = line.strip_prefix('#') {
+        is_heading = true;
         line = stripped.trim_start();
     }
 
@@ -222,7 +269,9 @@ fn clean_cover_line(raw: &str) -> Option<String> {
         return None;
     }
 
-    clean_metadata_value(line).filter(|value| !is_cover_noise(value))
+    clean_metadata_value(line)
+        .filter(|value| !is_cover_noise(value))
+        .map(|text| CoverLine { text, is_heading })
 }
 
 fn markdown_link_text(line: &str) -> Option<&str> {
@@ -243,7 +292,7 @@ fn author_from_marker_line(line: &str) -> Option<String> {
     ] {
         if lowered.starts_with(marker) {
             let author = trimmed.get(marker.len()..)?.trim();
-            return clean_metadata_value(author);
+            return clean_author_value(author);
         }
     }
 
@@ -254,54 +303,356 @@ fn is_author_marker_line(line: &str) -> bool {
     author_from_marker_line(line).is_some()
 }
 
+fn infer_signature_author(lines: &[CoverLine]) -> Option<String> {
+    for (index, line) in lines.iter().enumerate() {
+        if !is_closing_line(&line.text) {
+            continue;
+        }
+
+        if let Some(name) = name_after_signature_word(&line.text) {
+            return Some(resolve_signature_name(lines, name));
+        }
+
+        if let Some(next) = lines.get(index + 1) {
+            if let Some(name) = name_after_signature_word(&next.text) {
+                return Some(resolve_signature_name(lines, name));
+            }
+            if looks_like_signature_name(&next.text) {
+                return Some(resolve_signature_name(lines, next.text.clone()));
+            }
+        }
+    }
+
+    None
+}
+
+fn name_after_signature_word(line: &str) -> Option<String> {
+    let trimmed = line.trim().trim_end_matches(',');
+    let lowered = trimmed.to_lowercase();
+    for marker in [
+        "deine ",
+        "dein ",
+        "ihre ",
+        "ihr ",
+        "with love, ",
+        "with love ",
+        "love, ",
+        "all the best, ",
+        "your friend, ",
+    ] {
+        if lowered.starts_with(marker) {
+            let rest = trimmed.get(marker.len()..).unwrap_or("").trim();
+            if looks_like_signature_name(rest) {
+                return Some(rest.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn resolve_signature_name(lines: &[CoverLine], signature_name: String) -> String {
+    if let Some(first) = lines.first() {
+        let first_word = first.text.split_whitespace().next().unwrap_or("");
+        let signature_word = signature_name.split_whitespace().next().unwrap_or("");
+        if !first.is_heading
+            && first_word.eq_ignore_ascii_case(signature_word)
+            && looks_like_person_name(&first.text)
+        {
+            if let Some(full_name) = clean_author_value(&first.text) {
+                return full_name;
+            }
+        }
+    }
+    clean_author_value(&signature_name).unwrap_or(signature_name)
+}
+
+fn is_signature_line(line: &str) -> bool {
+    name_after_signature_word(line).is_some()
+}
+
+fn looks_like_signature_name(line: &str) -> bool {
+    let cleaned = line.trim().trim_end_matches(',');
+    if cleaned.is_empty()
+        || cleaned.len() > 80
+        || is_cover_noise(cleaned)
+        || is_salutation_line(cleaned)
+        || is_closing_line(cleaned)
+    {
+        return false;
+    }
+
+    let words = cleaned.split_whitespace().collect::<Vec<_>>();
+    if words.is_empty() || words.len() > 5 {
+        return false;
+    }
+
+    words.iter().all(|word| {
+        word.chars().all(|character| {
+            character.is_alphabetic() || matches!(character, '-' | '\'' | '’' | '.')
+        })
+    })
+}
+
+fn is_salutation_line(line: &str) -> bool {
+    let trimmed = line.trim().trim_end_matches(',');
+    let lowered = trimmed.to_lowercase();
+    [
+        "liebe ",
+        "lieber ",
+        "liebes ",
+        "sehr geehrte",
+        "sehr geehrter",
+        "hallo ",
+        "dear ",
+        "hello ",
+        "hi ",
+        "cher ",
+        "chère ",
+        "estimado",
+        "estimada",
+        "querido",
+        "querida",
+    ]
+    .iter()
+    .any(|prefix| lowered.starts_with(prefix))
+}
+
+fn is_closing_line(line: &str) -> bool {
+    let trimmed = line.trim().trim_end_matches(',').to_lowercase();
+    if trimmed.starts_with("deine ")
+        || trimmed == "deine"
+        || trimmed.starts_with("dein ")
+        || trimmed == "dein"
+        || trimmed.starts_with("ihre ")
+        || trimmed == "ihre"
+        || trimmed.starts_with("ihr ")
+        || trimmed == "ihr"
+    {
+        return true;
+    }
+
+    [
+        "herzliche grüße",
+        "herzliche gruesse",
+        "liebe grüße",
+        "liebe gruesse",
+        "freundliche grüße",
+        "mit freundlichen grüßen",
+        "viele grüße",
+        "beste grüße",
+        "mit besten grüßen",
+        "sincerely",
+        "yours sincerely",
+        "yours truly",
+        "best regards",
+        "kind regards",
+        "regards",
+    ]
+    .iter()
+    .any(|closing| trimmed == *closing || trimmed.starts_with(&format!("{closing},")))
+}
+
 fn looks_like_person_name(line: &str) -> bool {
-    if is_cover_noise(line) || line.contains(':') || line.ends_with('?') || line.ends_with('!') {
+    if is_cover_noise(line)
+        || is_salutation_line(line)
+        || is_closing_line(line)
+        || is_signature_line(line)
+        || line.contains(':')
+        || line.ends_with('?')
+        || line.ends_with('!')
+        || line.ends_with(',')
+        || has_imprint_keyword(line)
+    {
         return false;
     }
 
     let words = line.split_whitespace().collect::<Vec<_>>();
+    if words.len() == 1 {
+        return is_cjk_name_token(words[0]);
+    }
     if !(2..=6).contains(&words.len()) {
         return false;
     }
 
     words.iter().all(|word| {
-        let cleaned = word.trim_matches(|ch: char| matches!(ch, ',' | '.' | '-' | '’' | '\''));
-        if cleaned.is_empty() || cleaned.chars().any(|ch| ch.is_ascii_digit()) {
+        let cleaned =
+            word.trim_matches(|ch: char| matches!(ch, ',' | '.' | '-' | '’' | '\'' | '(' | ')'));
+        if cleaned.is_empty()
+            || cleaned.chars().any(|ch| ch.is_numeric())
+            || has_imprint_keyword(cleaned)
+        {
             return false;
         }
 
-        let lower = cleaned.to_ascii_lowercase();
+        let lower = cleaned.to_lowercase();
         if matches!(
             lower.as_str(),
-            "de" | "del" | "da" | "van" | "von" | "la" | "le"
+            "de" | "del"
+                | "da"
+                | "van"
+                | "von"
+                | "la"
+                | "le"
+                | "der"
+                | "den"
+                | "di"
+                | "du"
+                | "jr"
+                | "sr"
         ) {
             return true;
         }
 
-        cleaned
-            .chars()
-            .next()
-            .is_some_and(|ch| ch.is_ascii_uppercase())
-            || cleaned.chars().all(|ch| ch.is_ascii_uppercase())
+        cleaned.chars().next().is_some_and(char::is_uppercase)
     })
 }
 
+fn is_cjk_name_token(token: &str) -> bool {
+    let count = token.chars().count();
+    (2..=8).contains(&count)
+        && token.chars().all(|character| {
+            matches!(
+                character as u32,
+                0x3040..=0x30ff
+                    | 0x3400..=0x4dbf
+                    | 0x4e00..=0x9fff
+                    | 0xac00..=0xd7af
+            )
+        })
+}
+
+fn has_imprint_keyword(line: &str) -> bool {
+    line.split(|character: char| !character.is_alphabetic())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .any(|word| {
+            matches!(
+                word.as_str(),
+                "press"
+                    | "publishing"
+                    | "publishers"
+                    | "publisher"
+                    | "verlag"
+                    | "editions"
+                    | "edition"
+                    | "books"
+                    | "university"
+                    | "institute"
+                    | "society"
+                    | "association"
+                    | "verein"
+                    | "stiftung"
+                    | "gmbh"
+                    | "ltd"
+                    | "llc"
+                    | "inc"
+                    | "corp"
+                    | "corporation"
+                    | "media"
+                    | "studio"
+                    | "studios"
+                    | "comics"
+                    | "magazine"
+                    | "review"
+                    | "journal"
+            )
+        })
+}
+
 fn is_cover_noise(line: &str) -> bool {
-    let lower = line.trim().to_ascii_lowercase();
-    if lower.len() <= 2 && lower.chars().all(|ch| ch.is_ascii_digit()) {
+    let trimmed = line.trim();
+    let lower = trimmed.to_lowercase();
+    if trimmed.len() <= 2 && trimmed.chars().all(|ch| ch.is_numeric()) {
+        return true;
+    }
+    if trimmed
+        .chars()
+        .all(|ch| matches!(ch, '-' | '_' | '=' | '*' | '.' | ' '))
+    {
         return true;
     }
 
-    lower.starts_with("isbn")
+    lower.starts_with("preprint ")
+        || lower.starts_with("arxiv:")
+        || lower.starts_with("doi:")
+        || lower.starts_with("isbn")
+        || lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("www.")
         || lower.starts_with("chapter ")
         || lower == "contents"
         || lower == "table of contents"
         || lower.contains("all rights reserved")
         || lower.contains("copyright")
         || lower.contains('\u{a9}')
-        || lower.contains("www.")
-        || lower.contains("http://")
-        || lower.contains("https://")
+}
+
+fn is_junk_pdf_title(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_lowercase();
+    const PLACEHOLDER_TITLES: [&str; 19] = [
+        "untitled",
+        "untitled document",
+        "unknown",
+        "none",
+        "null",
+        "title",
+        "book",
+        "document",
+        "scan",
+        "cover",
+        "page",
+        "document1",
+        "doc1",
+        "book1",
+        "template",
+        "new document",
+        "microsoft word - ",
+        "microsoft powerpoint - ",
+        "microsoft excel - ",
+    ];
+    if PLACEHOLDER_TITLES
+        .iter()
+        .any(|placeholder| lower == *placeholder || lower.starts_with(placeholder))
+    {
+        return true;
+    }
+
+    const DOCUMENT_EXTENSIONS: [&str; 10] = [
+        ".doc", ".docx", ".pdf", ".indd", ".odt", ".rtf", ".tex", ".ppt", ".pptx", ".txt",
+    ];
+    if DOCUMENT_EXTENSIONS
+        .iter()
+        .any(|extension| lower.ends_with(extension))
+    {
+        return true;
+    }
+
+    trimmed.contains('\\')
+        || trimmed.starts_with('/')
+        || (trimmed.len() > 2 && trimmed.as_bytes()[1] == b':')
+}
+
+fn is_junk_pdf_author(value: &str) -> bool {
+    let lower = value.trim().to_lowercase();
+    lower.starts_with("microsoft ")
+        || matches!(
+            lower.as_str(),
+            "administrator"
+                | "admin"
+                | "user"
+                | "owner"
+                | "author"
+                | "unknown"
+                | "none"
+                | "null"
+                | "windows user"
+                | "your name"
+                | "default"
+        )
 }
 
 fn find_pdf_info_string(pdf_text: &str, key: &str) -> Option<String> {
@@ -472,12 +823,24 @@ fn missing_opt(value: Option<&str>) -> bool {
 }
 
 fn clean_metadata_value(value: &str) -> Option<String> {
-    let cleaned = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cleaned = value
+        .chars()
+        .filter(|character| !character.is_control() || matches!(character, '\n' | '\r' | '\t'))
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     if cleaned.is_empty() || cleaned.eq_ignore_ascii_case("unknown") {
         None
     } else {
         Some(cleaned)
     }
+}
+
+fn clean_author_value(value: &str) -> Option<String> {
+    clean_metadata_value(value)
+        .map(|author| author.trim_end_matches([',', ';']).trim().to_owned())
+        .filter(|author| !author.is_empty())
 }
 
 fn xml_unescape(value: &str) -> String {
@@ -491,8 +854,11 @@ fn xml_unescape(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_pdf_string, extract_pdf_metadata, infer_ocr_cover_metadata};
-    use crate::models::{MistralOcrResponse, OcrPage};
+    use super::{
+        decode_pdf_string, extract_pdf_metadata, infer_ocr_cover_metadata, resolve_book_metadata,
+    };
+    use crate::models::{ConvertConfig, MistralOcrResponse, OcrPage, TableFormat};
+    use std::path::PathBuf;
 
     #[test]
     fn extracts_pdf_info_metadata() {
@@ -520,6 +886,104 @@ endobj
     }
 
     #[test]
+    fn ignores_office_and_placeholder_pdf_titles() {
+        let pdf = br#"%PDF-1.4
+<< /Title (Microsoft Word - alice_final_v3.doc) /Author (Administrator) >>
+"#;
+        let metadata = extract_pdf_metadata(pdf);
+        assert_eq!(metadata.title, None);
+        assert_eq!(metadata.author, None);
+
+        let placeholder = br#"%PDF-1.4
+<< /Title (Untitled) >>
+"#;
+        assert_eq!(extract_pdf_metadata(placeholder).title, None);
+    }
+
+    #[test]
+    fn pdf_title_outranks_cover_guess() {
+        let metadata = resolve_book_metadata(
+            &test_config(),
+            br#"%PDF-1.4
+<< /Title (Quiet Lanes: Measuring Traffic) >>
+"#,
+            &ocr_payload("preprint 2611.00000v2 [physics.soc-ph]\n\n# A Different Heading"),
+            "key",
+        );
+
+        assert_eq!(
+            metadata.title.as_deref(),
+            Some("Quiet Lanes: Measuring Traffic")
+        );
+    }
+
+    #[test]
+    fn joins_multiline_cover_title_and_ignores_junk_pdf_title() {
+        let metadata = resolve_book_metadata(
+            &test_config(),
+            br#"%PDF-1.4
+<< /Title (Microsoft Word - alice_final_v3.doc) >>
+"#,
+            &ocr_payload("# ALICE'S ADVENTURES\n\n# IN WONDERLAND\n\nBY LEWIS CARROLL"),
+            "key",
+        );
+
+        assert_eq!(
+            metadata.title.as_deref(),
+            Some("ALICE'S ADVENTURES IN WONDERLAND")
+        );
+        assert_eq!(metadata.author.as_deref(), Some("LEWIS CARROLL"));
+    }
+
+    #[test]
+    fn skips_preprint_stamp_and_uses_heading() {
+        let metadata = infer_ocr_cover_metadata(&ocr_payload(
+            "preprint 2611.00000v2 [physics.soc-ph] 3 Nov 2026\n\n# Quiet Lanes: Measuring Traffic",
+        ));
+
+        assert_eq!(
+            metadata.title.as_deref(),
+            Some("Quiet Lanes: Measuring Traffic")
+        );
+    }
+
+    #[test]
+    fn letter_uses_sender_not_salutation_as_author() {
+        let metadata = infer_ocr_cover_metadata(&ocr_payload(
+            "Anna Muster\nBeispielweg 3\n8000 Zürich\n\n12. März 1987\n\nLiebe Großmutter,\n\nvielen Dank für das Päckchen.\n\nHerzliche Grüße\n\nDeine Anna",
+        ));
+
+        assert_eq!(metadata.title.as_deref(), Some("Anna Muster"));
+        assert_eq!(metadata.author.as_deref(), Some("Anna Muster"));
+    }
+
+    #[test]
+    fn does_not_treat_imprint_as_author() {
+        let metadata = infer_ocr_cover_metadata(&ocr_payload(
+            "# HOUSEHOLD COOKERY\n\n![Cover](cover.png)\n\nKITCHEN PRESS",
+        ));
+
+        assert_eq!(metadata.title.as_deref(), Some("HOUSEHOLD COOKERY"));
+        assert_eq!(metadata.author, None);
+    }
+
+    #[test]
+    fn infers_unicode_and_cjk_authors() {
+        let western = infer_ocr_cover_metadata(&ocr_payload("# A Novel\n\nÉmile Zola"));
+        assert_eq!(western.author.as_deref(), Some("Émile Zola"));
+
+        let japanese = infer_ocr_cover_metadata(&ocr_payload("# 草枕\n\n夏目漱石"));
+        assert_eq!(japanese.title.as_deref(), Some("草枕"));
+        assert_eq!(japanese.author.as_deref(), Some("夏目漱石"));
+    }
+
+    #[test]
+    fn strips_xml_control_characters_from_metadata() {
+        let metadata = extract_pdf_metadata(b"%PDF-1.4\n<< /Title (A\x00 B) /Author (Ada) >>\n");
+        assert_eq!(metadata.title.as_deref(), Some("A B"));
+    }
+
+    #[test]
     fn infers_title_and_author_from_ocr_cover_page() {
         let metadata = infer_ocr_cover_metadata(&ocr_payload(
             "# The Analytical Engine\n\nby Ada Lovelace\n\n![Cover](cover.png)",
@@ -536,6 +1000,33 @@ endobj
 
         assert_eq!(metadata.title.as_deref(), Some("Deep Work"));
         assert_eq!(metadata.author.as_deref(), Some("Cal Newport"));
+    }
+
+    fn test_config() -> ConvertConfig {
+        ConvertConfig {
+            input_pdf: PathBuf::from("in.pdf"),
+            output_epub: PathBuf::from("out.epub"),
+            api_key: None,
+            model: "mistral-ocr-latest".to_string(),
+            title: None,
+            author: None,
+            language: "en".to_string(),
+            publisher: None,
+            table_format: TableFormat::Html,
+            extract_header: true,
+            extract_footer: true,
+            include_images: true,
+            comic_mode: false,
+            cache_dir: PathBuf::from(".cache"),
+            no_cache: true,
+            validate: false,
+            epubcheck_bin: "epubcheck".to_string(),
+            keep_remote_file: false,
+            fail_on_warn: false,
+            debug_dir: None,
+            quiet: true,
+            verbose: false,
+        }
     }
 
     fn ocr_payload(markdown: &str) -> MistralOcrResponse {

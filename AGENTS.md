@@ -225,7 +225,7 @@ Request fields used:
 OCR payloads are expected to include `pages[]` with markdown + optional images/tables.
 Image payloads can arrive as raw base64 or `data:*;base64,...` data URIs and should be decoded in either shape.
 OCR image payloads are requested for all conversions so the first page image can be used as the EPUB cover, even when body image embedding is disabled.
-When title/author/description/subjects are missing, cached OCR text can be sent to Mistral chat completions for best-effort EPUB metadata generation. Explicit config values take precedence, and cover/title-page OCR is preferred for title and author.
+When title/author/description/subjects are missing, cached OCR text can be sent to Mistral chat completions for best-effort EPUB metadata generation. Explicit config values take precedence, followed by PDF Info/XMP after rejecting office/placeholder/file-name junk, model metadata, and finally conservative cover/title-page inference (multi-line headings joined; salutations, imprint lines, addresses and margin stamps rejected).
 
 ## EPUB Packaging Rules
 
