@@ -9,6 +9,7 @@ use std::collections::HashSet;
 /// Running heads that OCR did not place in the header/footer fields are removed when
 /// their text is known from another page.
 pub(crate) fn join_pages(pages: &[OcrPage], page_markdown: &mut [String]) -> String {
+    let document_words = collect_document_words(page_markdown);
     strip_missed_running_heads(pages, page_markdown);
 
     let mut output_blocks: Vec<String> = Vec::new();
@@ -33,13 +34,27 @@ pub(crate) fn join_pages(pages: &[OcrPage], page_markdown: &mut [String]) -> Str
             continue;
         }
 
+        let leading_float_count = blocks
+            .iter()
+            .take_while(|block| is_leading_float_block(block))
+            .count();
+        let mut leading_floats = if leading_float_count > 0 && leading_float_count < blocks.len() {
+            blocks.drain(..leading_float_count).collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+
         let decision = match (output_blocks.last(), blocks.first()) {
-            (Some(previous), Some(next)) => join_decision(previous, next),
+            (Some(previous), Some(next)) => join_decision(previous, next, &document_words),
             _ => JoinDecision::None,
         };
 
         match decision {
             JoinDecision::None => {
+                if !leading_floats.is_empty() {
+                    leading_floats.extend(blocks);
+                    blocks = leading_floats;
+                }
                 output_blocks.append(&mut pending_footnotes);
                 output_blocks.extend(blocks);
                 pending_footnotes = footnotes;
@@ -49,6 +64,7 @@ pub(crate) fn join_pages(pages: &[OcrPage], page_markdown: &mut [String]) -> Str
                 let next = blocks.remove(0);
                 output_blocks.push(apply_join(&previous, &next, decision));
                 output_blocks.append(&mut pending_footnotes);
+                output_blocks.extend(leading_floats);
                 output_blocks.extend(blocks);
                 pending_footnotes = footnotes;
             }
@@ -59,8 +75,32 @@ pub(crate) fn join_pages(pages: &[OcrPage], page_markdown: &mut [String]) -> Str
     output_blocks.join("\n\n")
 }
 
+fn collect_document_words(pages: &[String]) -> HashSet<String> {
+    let mut words = HashSet::new();
+    for page in pages {
+        let mut token = String::new();
+        for ch in page.chars() {
+            if ch.is_alphanumeric() || matches!(ch, '-' | '\'' | '’') {
+                token.extend(ch.to_lowercase());
+            } else {
+                push_word(&mut words, &mut token);
+            }
+        }
+        push_word(&mut words, &mut token);
+    }
+    words
+}
+
+fn push_word(words: &mut HashSet<String>, token: &mut String) {
+    if token.chars().any(|ch| ch.is_alphanumeric()) {
+        words.insert(std::mem::take(token));
+    } else {
+        token.clear();
+    }
+}
+
 fn strip_missed_running_heads(pages: &[OcrPage], page_markdown: &mut [String]) {
-    let mut known_heads = HashSet::new();
+    let mut all_heads = HashSet::new();
     for page in pages {
         for value in [page.header.as_deref(), page.footer.as_deref()]
             .into_iter()
@@ -68,31 +108,61 @@ fn strip_missed_running_heads(pages: &[OcrPage], page_markdown: &mut [String]) {
         {
             let normalized = normalize_head(value);
             if is_running_head_candidate(&normalized) {
-                known_heads.insert(normalized);
+                all_heads.insert(normalized);
             }
         }
     }
 
-    if known_heads.is_empty() {
+    if all_heads.is_empty() {
         return;
     }
 
-    for markdown in page_markdown.iter_mut() {
+    let first_text_page = page_markdown
+        .iter()
+        .position(|markdown| !markdown.trim().is_empty())
+        .unwrap_or(0);
+    let mut earlier_heads = HashSet::new();
+
+    for (page_index, markdown) in page_markdown.iter_mut().enumerate() {
         let mut lines = markdown.lines().map(ToOwned::to_owned).collect::<Vec<_>>();
 
         if let Some(index) = lines.iter().position(|line| !line.trim().is_empty()) {
-            if line_is_running_head(&lines[index], &known_heads) {
+            if line_is_running_head(
+                &lines[index],
+                &all_heads,
+                &earlier_heads,
+                page_index,
+                first_text_page,
+            ) {
                 lines.remove(index);
             }
         }
 
         if let Some(index) = lines.iter().rposition(|line| !line.trim().is_empty()) {
-            if line_is_running_head(&lines[index], &known_heads) {
+            if line_is_running_head(
+                &lines[index],
+                &all_heads,
+                &earlier_heads,
+                page_index,
+                first_text_page,
+            ) {
                 lines.remove(index);
             }
         }
 
         *markdown = lines.join("\n").trim().to_owned();
+
+        if let Some(page) = pages.get(page_index) {
+            for value in [page.header.as_deref(), page.footer.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                let normalized = normalize_head(value);
+                if is_running_head_candidate(&normalized) {
+                    earlier_heads.insert(normalized);
+                }
+            }
+        }
     }
 }
 
@@ -110,7 +180,13 @@ fn is_running_head_candidate(normalized: &str) -> bool {
         && normalized.chars().any(char::is_alphabetic)
 }
 
-fn line_is_running_head(line: &str, known_heads: &HashSet<String>) -> bool {
+fn line_is_running_head(
+    line: &str,
+    all_heads: &HashSet<String>,
+    earlier_heads: &HashSet<String>,
+    page_index: usize,
+    first_text_page: usize,
+) -> bool {
     let trimmed = line.trim();
     if trimmed.is_empty()
         || trimmed.starts_with('#')
@@ -127,8 +203,9 @@ fn line_is_running_head(line: &str, known_heads: &HashSet<String>) -> bool {
     }
 
     let normalized = normalize_head(trimmed);
-    if known_heads.contains(&normalized) {
-        return true;
+    if all_heads.contains(&normalized) {
+        let earlier_saw_it = earlier_heads.contains(&normalized);
+        return page_index > first_text_page && earlier_saw_it;
     }
 
     let tokens = trimmed.split_whitespace().collect::<Vec<_>>();
@@ -138,14 +215,14 @@ fn line_is_running_head(line: &str, known_heads: &HashSet<String>) -> bool {
 
     if is_page_number_token(tokens[0]) {
         let rest = normalize_head(&tokens[1..].join(" "));
-        if known_heads.contains(&rest) {
+        if all_heads.contains(&rest) {
             return true;
         }
     }
 
     if is_page_number_token(tokens[tokens.len() - 1]) {
         let rest = normalize_head(&tokens[..tokens.len() - 1].join(" "));
-        if known_heads.contains(&rest) {
+        if all_heads.contains(&rest) {
             return true;
         }
     }
@@ -221,15 +298,18 @@ fn is_footnote_block(block: &str) -> bool {
     false
 }
 
+const LONG_PARAGRAPH_CHARS: usize = 60;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum JoinDecision {
     None,
     Space,
     NoSpace,
     Dehyphenate,
+    KeepHyphen,
 }
 
-fn join_decision(previous: &str, next: &str) -> JoinDecision {
+fn join_decision(previous: &str, next: &str, document_words: &HashSet<String>) -> JoinDecision {
     if !looks_like_plain_paragraph(previous) || !looks_like_plain_paragraph(next) {
         return JoinDecision::None;
     }
@@ -241,21 +321,23 @@ fn join_decision(previous: &str, next: &str) -> JoinDecision {
         return JoinDecision::None;
     };
 
-    if last_char == '-' && previous_ends_with_split_hyphen(previous) && next_char.is_lowercase() {
-        return JoinDecision::Dehyphenate;
+    if last_char == '-' && previous_ends_with_split_hyphen(previous) && next_char.is_alphabetic() {
+        return hyphen_decision(previous, next, next_char, document_words);
     }
 
     if is_terminal_punctuation(last_char) {
         return JoinDecision::None;
     }
 
-    let strong_continuation = matches!(last_char, ',' | ';' | ':');
+    let long_unfinished = previous.trim().chars().count() >= LONG_PARAGRAPH_CHARS;
+    let strong_always = matches!(last_char, ';' | ':');
+    let comma_with_long_paragraph = last_char == ',' && long_unfinished;
     let next_continues = next_char.is_lowercase()
         || next_char.is_numeric()
         || (next_char.is_alphabetic() && !next_char.is_uppercase() && !next_char.is_lowercase())
         || starts_with_english_i_pronoun(next);
 
-    if !strong_continuation && !next_continues {
+    if !(strong_always || comma_with_long_paragraph || next_continues || long_unfinished) {
         return JoinDecision::None;
     }
 
@@ -264,6 +346,54 @@ fn join_decision(previous: &str, next: &str) -> JoinDecision {
     } else {
         JoinDecision::Space
     }
+}
+
+fn hyphen_decision(
+    previous: &str,
+    next: &str,
+    next_char: char,
+    document_words: &HashSet<String>,
+) -> JoinDecision {
+    if next_char.is_uppercase() {
+        return JoinDecision::KeepHyphen;
+    }
+
+    let Some(previous_word) = trailing_hyphenated_word(previous) else {
+        return JoinDecision::KeepHyphen;
+    };
+    let Some(next_word) = leading_word(next) else {
+        return JoinDecision::KeepHyphen;
+    };
+    if previous_word.contains('-') {
+        return JoinDecision::KeepHyphen;
+    }
+
+    let hyphenated = format!(
+        "{}-{}",
+        previous_word.to_lowercase(),
+        next_word.to_lowercase()
+    );
+    if document_words.contains(&hyphenated) {
+        return JoinDecision::KeepHyphen;
+    }
+
+    let joined = format!(
+        "{}{}",
+        previous_word.to_lowercase(),
+        next_word.to_lowercase()
+    );
+    if document_words.contains(&joined) {
+        return JoinDecision::Dehyphenate;
+    }
+
+    if matches!(
+        previous_word.to_lowercase().as_str(),
+        "well" | "self" | "half" | "ex" | "non"
+    ) {
+        return JoinDecision::KeepHyphen;
+    }
+
+    JoinDecision::Dehyphenate
 }
 
 fn apply_join(previous: &str, next: &str, decision: JoinDecision) -> String {
@@ -276,6 +406,9 @@ fn apply_join(previous: &str, next: &str, decision: JoinDecision) -> String {
                 .unwrap_or_else(|| previous.trim_end());
             format!("{}{}", base, next.trim_start())
         }
+        JoinDecision::KeepHyphen => {
+            format!("{}{}", previous.trim_end(), next.trim_start())
+        }
         JoinDecision::Space => {
             format!("{} {}", previous.trim_end(), next.trim_start())
         }
@@ -287,7 +420,7 @@ fn apply_join(previous: &str, next: &str, decision: JoinDecision) -> String {
 
 fn looks_like_plain_paragraph(block: &str) -> bool {
     let trimmed = block.trim();
-    if trimmed.is_empty() || is_footnote_block(trimmed) {
+    if trimmed.is_empty() || is_footnote_block(trimmed) || is_caption_block(trimmed) {
         return false;
     }
     // Multi-line blocks are typically verse, contents, addresses or other
@@ -317,6 +450,67 @@ fn looks_like_plain_paragraph(block: &str) -> bool {
         || start.starts_with("![")
         || is_thematic_break(start)
         || is_list_line(start))
+}
+
+fn is_leading_float_block(block: &str) -> bool {
+    let trimmed = block.trim_start();
+    trimmed.starts_with("![")
+        || trimmed.starts_with('|')
+        || trimmed.starts_with("<img")
+        || trimmed
+            .get(..6)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("<table"))
+        || is_caption_block(trimmed)
+}
+
+fn is_caption_block(block: &str) -> bool {
+    let trimmed = block.trim_start();
+    let keyword_end = trimmed
+        .find(|ch: char| ch.is_whitespace())
+        .unwrap_or(trimmed.len());
+    let keyword = trimmed[..keyword_end].to_ascii_lowercase();
+    if !matches!(keyword.as_str(), "figure" | "fig." | "table") {
+        return false;
+    }
+    let rest = trimmed[keyword_end..].trim_start();
+    let digits = rest.chars().take_while(|ch| ch.is_ascii_digit()).count();
+    if digits == 0 {
+        return false;
+    }
+    let after = &rest[digits..];
+    after.starts_with(':') || after.starts_with('.')
+}
+
+fn trailing_hyphenated_word(block: &str) -> Option<String> {
+    let base = block.trim_end().strip_suffix('-')?;
+    let mut chars = Vec::new();
+    for ch in base.chars().rev() {
+        if ch.is_alphanumeric() || matches!(ch, '-' | '\'' | '’') {
+            chars.push(ch);
+        } else {
+            break;
+        }
+    }
+    if chars.is_empty() {
+        return None;
+    }
+    chars.reverse();
+    Some(chars.into_iter().collect())
+}
+
+fn leading_word(block: &str) -> Option<String> {
+    let trimmed = block
+        .trim_start()
+        .trim_start_matches(['*', '_', '"', '“', '\'', '‘']);
+    let word = trimmed
+        .chars()
+        .take_while(|ch| ch.is_alphanumeric() || matches!(ch, '\'' | '’'))
+        .collect::<String>();
+    if word.is_empty() {
+        None
+    } else {
+        Some(word)
+    }
 }
 
 fn is_thematic_break(line: &str) -> bool {
@@ -508,11 +702,136 @@ mod tests {
     }
 
     #[test]
-    fn keeps_hyphen_when_continuation_is_not_lowercase() {
+    fn keeps_hyphen_with_uppercase_continuation() {
         let pages = vec![page(0, "", None, None), page(1, "", None, None)];
         let joined = join(&pages, &["The out-of-", "Bounds section."]);
-        assert!(joined.contains("out-of-"));
-        assert!(joined.contains("Bounds"));
+        assert_eq!(joined, "The out-of-Bounds section.");
+    }
+
+    #[test]
+    fn keeps_running_head_on_title_page_and_first_unmarked_page() {
+        let pages = vec![
+            page(0, "", None, None),
+            page(1, "", None, Some("1")),
+            page(2, "", Some("DOWNRIVER"), Some("2")),
+            page(3, "", None, Some("3")),
+        ];
+        let mut markdowns = vec![
+            "Downriver\n\nA novel".to_owned(),
+            "DOWNRIVER\n\nBody one".to_owned(),
+            "Body two".to_owned(),
+            "DOWNRIVER\n\nLater starts".to_owned(),
+        ];
+        super::strip_missed_running_heads(&pages, &mut markdowns);
+        assert_eq!(markdowns[0], "Downriver\n\nA novel");
+        assert!(markdowns[1].starts_with("DOWNRIVER"));
+        assert!(markdowns[3].starts_with("Later starts"));
+    }
+
+    #[test]
+    fn keeps_hyphen_from_compound_and_document_spelling() {
+        let pages = vec![page(0, "", None, None), page(1, "", None, None)];
+        let joined = join(
+            &pages,
+            &["He had nothing better to do with his well-", "known hands."],
+        );
+        assert_eq!(
+            joined,
+            "He had nothing better to do with his well-known hands."
+        );
+
+        let pages = vec![
+            page(0, "", None, None),
+            page(1, "", None, None),
+            page(2, "", None, None),
+        ];
+        let joined = join(
+            &pages,
+            &[
+                "The well-known route.",
+                "The water was well-",
+                "known to all.",
+            ],
+        );
+        assert!(joined.contains("The water was well-known to all."));
+
+        let joined = join(
+            &pages,
+            &[
+                "The wellknown route.",
+                "The water was well-",
+                "known to all.",
+            ],
+        );
+        assert!(joined.contains("The water was wellknown to all."));
+    }
+
+    #[test]
+    fn joins_hyphenated_proper_compound_with_uppercase_continuation() {
+        let pages = vec![page(0, "", None, None), page(1, "", None, None)];
+        let joined = join(&pages, &["Er sprach über die Donau-", "Dampfschifffahrt."]);
+        assert_eq!(joined, "Er sprach über die Donau-Dampfschifffahrt.");
+    }
+
+    #[test]
+    fn joins_long_unfinished_paragraph_before_uppercase() {
+        let pages = vec![page(0, "", None, None), page(1, "", None, None)];
+        let joined = join(
+            &pages,
+            &[
+                "Am Abend saßen sie in der Küche, und niemand sprach über den",
+                "Brief, der immer noch auf dem Tisch lag.",
+            ],
+        );
+        assert!(joined.contains("über den Brief, der immer noch"));
+    }
+
+    #[test]
+    fn keeps_short_blocks_apart_before_uppercase() {
+        let pages = vec![page(0, "", None, None), page(1, "", None, None)];
+        let joined = join(&pages, &["Yours sincerely,", "Vera Holm"]);
+        assert_eq!(joined, "Yours sincerely,\n\nVera Holm");
+
+        let joined = join(&pages, &["Vera Holm", "Enclosed: two photographs"]);
+        assert_eq!(joined, "Vera Holm\n\nEnclosed: two photographs");
+    }
+
+    #[test]
+    fn leading_picture_and_caption_follow_the_completed_paragraph() {
+        let pages = vec![page(0, "", None, None), page(1, "", None, None)];
+        let joined = join(
+            &pages,
+            &[
+                "The picture shows the house and the garden reached",
+                "![img-0.jpeg](../images/img-0.jpeg)\n\nFigure 1: The house by the lock.\n\ndown to the water. Nobody had cut the hedge.",
+            ],
+        );
+        assert!(joined.contains("the garden reached down to the water."));
+        let paragraph = joined
+            .find("the garden reached down")
+            .expect("joined paragraph");
+        let image = joined.find("![img-0.jpeg]").expect("picture kept");
+        let caption = joined.find("Figure 1:").expect("caption kept");
+        assert!(paragraph < image);
+        assert!(image < caption);
+    }
+
+    #[test]
+    fn leading_table_follows_the_completed_paragraph() {
+        let pages = vec![page(0, "", None, None), page(1, "", None, None)];
+        let joined = join(
+            &pages,
+            &[
+                "The skipper was talking about the",
+                "| Lock | Height |\n| --- | --- |\n| Upper | 3.2 m |\n\nprice of coal.",
+            ],
+        );
+        assert!(joined.contains("talking about the price of coal."));
+        let paragraph = joined
+            .find("talking about the price")
+            .expect("joined paragraph");
+        let table = joined.find("| Lock | Height |").expect("table kept");
+        assert!(paragraph < table);
     }
 
     #[test]
@@ -617,7 +936,11 @@ mod tests {
     #[test]
     fn decision_is_none_after_closing_quote_and_terminal_punctuation() {
         assert_eq!(
-            super::join_decision("He said \"Hello.\"", "next paragraph starts."),
+            super::join_decision(
+                "He said \"Hello.\"",
+                "next paragraph starts.",
+                &std::collections::HashSet::new()
+            ),
             JoinDecision::None
         );
     }

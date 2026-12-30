@@ -44,10 +44,7 @@ pub fn normalize_to_rendered_book(
             markdown = strip_markdown_images(markdown);
         }
 
-        let trimmed = markdown.trim();
-        if !trimmed.is_empty() {
-            page_markdown.push(trimmed.to_owned());
-        }
+        page_markdown.push(markdown.trim().to_owned());
     }
 
     let full_markdown = join_pages(&pages, &mut page_markdown);
