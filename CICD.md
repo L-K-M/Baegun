@@ -9,8 +9,10 @@ the relevant secrets are present.
 ## Workflows
 | Workflow | Trigger | Purpose |
 | --- | --- | --- |
-| `.github/workflows/ci.yml` | PRs + pushes to `main` | Type-check and build the SvelteKit frontend, then run `cargo fmt`/`clippy`/`test` across the workspace. |
+| `.github/workflows/ci.yml` | PRs + pushes to `main` | Type-check and build the SvelteKit frontend, run `cargo fmt`/`clippy`/`test` across the workspace, then build and try out the Linux packages. |
 | `.github/workflows/release.yml` | Pushing a `v*.*.*` tag | Build the Tauri desktop bundles for macOS, Linux, and Windows and attach them to a GitHub Release. |
+| `.github/workflows/zai-code-review.yml` | Pull requests that are not drafts | Have an automated review posted to the pull request. It runs only while `GOODPROMPT_API_KEY` is set; drafts are skipped. |
+| `.github/dependabot.yml` | Weekly | Propose updates of the GitHub Actions, the npm packages and the Rust crates as pull requests. |
 
 ## Continuous integration (`ci.yml`)
 
@@ -66,28 +68,38 @@ On Linux you also need the Tauri system dependencies listed in `ci.yml`
 
 ## Releases (`release.yml`)
 
-To cut a release:
+To cut a release, the version has to be the same everywhere before the tag
+exists. The workflow refuses a tag that differs from the version in
+`Cargo.toml`, `package.json` or `src-tauri/tauri.conf.json`:
 
 ```
 git tag v1.2.3
 git push origin v1.2.3
 ```
 
-Or use the helper, which bumps the version everywhere it's declared (`package.json`, `src-tauri/tauri.conf.json`, `Cargo.toml`) and the README, then creates and pushes the matching tag:
+Or use the helper, which bumps the version everywhere it's declared
+(`package.json` and its lock file, `src-tauri/tauri.conf.json`, the workspace
+`Cargo.toml` and `Cargo.lock`) and the README, then commits, creates the
+tag and, with `--push`, pushes both:
 
 ```
 scripts/release.sh 1.2.3 --push
 ```
+
+Add the release to `CHANGELOG.md` yourself before tagging; neither the helper
+nor the workflow does that.
 
 The workflow:
 
 1. **Creates a draft GitHub Release** named `Baegun v1.2.3` with auto-generated
    release notes. Tags containing `-` (e.g. `v1.2.3-rc.1`) are marked as
    pre-releases.
-2. **Builds the desktop bundles** with `tauri-apps/tauri-action@v0` across a
+2. **Builds the desktop bundles** with `tauri-apps/tauri-action@v1` across a
    four-way matrix and uploads each artifact to the draft release:
-   - macOS Apple Silicon (`aarch64-apple-darwin`) — `.dmg` / `.app`
-   - macOS Intel (`x86_64-apple-darwin`) — `.dmg` / `.app`
+   - macOS Apple Silicon (`aarch64-apple-darwin`) — `.dmg`, plus a
+     `.app.tar.gz` archive that belongs to an updater. Baegun has no updater;
+     the app only links to the release page.
+   - macOS Intel (`x86_64-apple-darwin`) — the same two files
    - Linux (`ubuntu-22.04`) — `.deb`, `.rpm`, `.AppImage`
    - Windows (`windows-latest`) — `.msi` / `.exe`
 
@@ -108,8 +120,7 @@ add the Apple secrets later to enable notarization without editing the workflow.
 ## Secrets
 
 All secrets are **optional** — the workflows build and release successfully
-without any of them. They only enable code signing / notarization and Tauri
-updater signing.
+without any of them. They only enable code signing and notarization.
 
 | Secret | Used for |
 | --- | --- |
@@ -119,8 +130,8 @@ updater signing.
 | `APPLE_ID` | Apple ID used for notarization. |
 | `APPLE_PASSWORD` | App-specific password for that Apple ID. |
 | `APPLE_TEAM_ID` | Apple Developer Team ID. |
-| `TAURI_SIGNING_PRIVATE_KEY` | Tauri updater private signing key. |
-| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Password for the Tauri updater signing key. |
+| `TAURI_SIGNING_PRIVATE_KEY` | Nothing today. It would sign updates for Tauri's updater, which Baegun does not have. The workflow only passes it on when it is set. |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Nothing today, as above. |
 
 `GITHUB_TOKEN` is provided automatically by GitHub Actions; you do not need to
 create it.

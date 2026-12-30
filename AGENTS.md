@@ -4,7 +4,7 @@ Baegun is now a Rust/Tauri codebase.
 
 This document is the implementation handoff and must be kept in sync with the code.
 
-When behavior changes, also update `README.md`.
+When behavior changes, also update `README.md`. When a person using Baegun notices the change, also add a line for it under `## Unreleased` in `CHANGELOG.md` (create that heading when it is missing); a release turns the heading into the version and date.
 
 ## Product Direction
 
@@ -21,7 +21,7 @@ No Python runtime or Tk GUI remains in the main architecture.
 - CBZ content is converted locally without Mistral, OCR, extraction, or cache use.
 - OCR payloads are cached under `.baegun-cache` by default.
 - Use `--no-cache` for sensitive documents.
-- Uploaded OCR files are deleted by default unless `--keep-remote-file` is set.
+- After OCR, Baegun asks Mistral to delete the uploaded file unless `--keep-remote-file` is set. The deletion is tried once and a failure is not reported.
 - Input and output paths that identify the same filesystem file are rejected before cache or network work, before temporary-file creation, and immediately before publication, including noncanonical, symlink, and hard-link aliases where supported.
 - EPUB output is staged in a securely created temporary file in the destination directory, optionally validated there, and atomically replaces the destination only after success on supported Unix and Windows platforms.
 - Packaging, validation, and atomic-publication errors preserve an existing destination and clean up the temporary output.
@@ -32,8 +32,10 @@ No Python runtime or Tk GUI remains in the main architecture.
 - The desktop queue supports per-file removal, and the progress modal includes a cancel button that stops after the current in-flight file.
 - EPUB output marks the first extracted image from the first PDF page as the cover image.
 - EPUB metadata is resolved from explicit config, cover/title-page OCR text, PDF metadata, and best-effort Mistral LLM generation from OCR content when needed.
+- That last step sends text of the first pages to Mistral chat completions whenever title, author, publisher, language, description or subjects are still missing, which is so for most PDFs. The result is cached as `<key>.metadata.json`. There is no switch for this request.
 - CBZ metadata is parsed locally from one bounded root `ComicInfo.xml`; explicit config wins. Deleted page records are filtered, and only `Manga=YesAndRightToLeft` enables RTL.
-- Desktop validation resolves `epubcheck` from `PATH`, bundled resources, common Homebrew/MacPorts locations, or `EPUBCHECK_BIN`.
+- Desktop validation looks for `epubcheck` at `EPUBCHECK_BIN`, on `PATH`, in the app's resource folder (no package ships one) and in common Homebrew/MacPorts locations.
+- At start the desktop app asks GitHub for the latest release, at most once a day, and shows the update notice when it is newer. It installs nothing.
 
 ## Quality Gates
 
@@ -121,13 +123,15 @@ Important types:
 
 Key modules:
 
-- `mistral.rs`: file upload + OCR request + retry + cleanup
+- `mistral.rs`: file upload + OCR request + metadata chat request + retry + cleanup
 - `metadata.rs`: PDF metadata extraction + metadata merge + optional LLM enrichment
 - `cache.rs`: `.baegun-cache` SHA256-keyed OCR payload cache
 - `cbz.rs`: safe local CBZ inspection, ComicInfo parsing, image validation/order, and fixed-layout rendering
 - `normalize.rs`: placeholder replacement, chapterization, XHTML rendering
 - `epub.rs`: EPUB packaging (zip + `content.opf` + `nav.xhtml`)
+- `output.rs`: source/output identity checks and the temporary file that replaces the destination atomically
 - `validate.rs`: optional `epubcheck` execution
+- `errors.rs`: `BaegunError` and `ErrorKind` with the exit codes of the command line program
 
 ## CLI Contract
 
@@ -144,6 +148,8 @@ Notable options:
 - `-o, --output-dir` (batch)
 - `--recursive` (batch)
 - `--api-key` (fallback `MISTRAL_API_KEY`)
+- `--title`, `--author`, `--publisher` (metadata that wins over the PDF and its title page)
+- `--language` (default `en`, which lets a PDF's own language win)
 - `--model` (default `mistral-ocr-latest`)
 - `--table-format html|markdown`
 - `--extract-header true|false`
@@ -159,7 +165,7 @@ Notable options:
 - `--delete-source`
 - `--fail-on-warn`
 - `--quiet`
-- `--verbose`
+- `--verbose` (accepted and stored, read nowhere today)
 
 `INPUT` accepts PDF or CBZ. Batch mode discovers both. CBZ requires no API key and does not use PDF OCR/cache options. `--comic` is PDF-only and is rejected for CBZ.
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The Debian and RPM packages describe Baegun properly, carry its licence and
+  appear under Office and Utilities in application menus.
+- The window of the packaged app can no longer connect to addresses other than
+  its own.
+
 ## 1.5.0 - 2026-12-28
 
 - CBZ comics become fixed-layout EPUB files on your computer, without an API
