@@ -26,57 +26,60 @@
 
 {#if update}
   <div class="update-notice" role="status" aria-live="polite">
-    <button class="dismiss" type="button" onclick={dismiss} aria-label="Dismiss this reminder">
-      <CloseIcon size={14} />
-    </button>
     <p class="message">A new version (<strong>{update.version}</strong>) is available.</p>
     <div class="actions">
       <Button onclick={skip}>Skip This Version</Button>
       <Button variant="primary" onclick={view}>View on GitHub</Button>
+      <button class="dismiss" type="button" onclick={dismiss} aria-label="Dismiss this reminder">
+        <CloseIcon size={14} />
+      </button>
     </div>
   </div>
 {/if}
 
 <style>
-  /* Matches @lkmc/system7-ui's Notification chrome: paper fill, ink border, hard
-     drop shadow, and its design tokens — so it reads as a System 7 alert. */
+  /* In-flow alert strip so the reminder never covers the queue controls. */
   .update-notice {
-    position: fixed;
-    right: 20px;
-    bottom: 20px;
-    z-index: var(--system7-z-notification, 1000);
-    width: 300px;
-    max-width: calc(100vw - 40px);
-    padding: 14px 16px 12px;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    margin: 8px 8px 0;
+    padding: 6px 8px;
     background: var(--system7-color-paper, #fff);
     color: var(--system7-color-ink, #000);
-    border: 2px solid var(--system7-color-ink, #000);
-    border-radius: 10px;
-    box-shadow: 2px 2px 0 var(--system7-shadow-color, #000);
+    border: 1px solid var(--system7-color-ink, #000);
   }
 
   .message {
-    margin: 0 0 12px;
-    padding-right: 16px; /* clears the close button */
-    font-size: 13px;
-    line-height: 1.4;
+    flex: 1 1 200px;
+    margin: 0;
   }
 
   .actions {
     display: flex;
     align-items: center;
-    justify-content: flex-end;
-    gap: 10px;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-left: auto;
   }
 
   .dismiss {
-    position: absolute;
-    top: 6px;
-    right: 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
     padding: 0;
     background: none;
     border: none;
     line-height: 0;
-    cursor: default;
+    color: inherit;
+    cursor: pointer;
+  }
+
+  .dismiss:focus-visible {
+    outline: 1px dotted var(--system7-color-focus-ring, var(--system7-color-accent, #000));
+    outline-offset: 1px;
   }
 </style>
