@@ -1,3 +1,4 @@
+use crate::comic_image::{has_known_image_signature, prepare_page};
 use crate::errors::{BaegunError, Result};
 use crate::models::{
     BookMetadata, ConvertConfig, ImageAsset, PageProgressionDirection, RenderedBook,
@@ -10,7 +11,7 @@ use quick_xml::Reader;
 use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
 use std::fs::File;
-use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Component, Path};
 use zip::result::ZipError;
 use zip::ZipArchive;
@@ -21,10 +22,6 @@ const MAX_ENTRY_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_TOTAL_EXPANDED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_COMPRESSION_RATIO: u64 = 1_000;
 const MAX_COMIC_INFO_BYTES: u64 = 1024 * 1024;
-const MAX_IMAGE_DIMENSION: u32 = 100_000;
-const MAX_IMAGE_PIXELS: u64 = 100_000_000;
-const MAX_DECODED_IMAGE_BYTES: usize = 512 * 1024 * 1024;
-const MAX_DECODER_WORK_BYTES: usize = 64 * 1024 * 1024;
 const READ_BUFFER_BYTES: usize = 64 * 1024;
 
 #[derive(Debug)]
@@ -104,8 +101,8 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize)> {
         match descriptor.kind {
             EntryKind::ComicInfo => comic_info = parse_comic_info(&bytes)?,
             EntryKind::Ignored => {}
-            EntryKind::ImageCandidate => match inspect_image(&bytes) {
-                Ok((media_type, extension, width, height)) => {
+            EntryKind::ImageCandidate => match prepare_page(&bytes) {
+                Ok(image) => {
                     if pages.len() >= MAX_PAGES {
                         return Err(BaegunError::bad_args(format!(
                             "CBZ archive has more than {MAX_PAGES} image pages."
@@ -114,17 +111,16 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize)> {
                     pages.push(ComicPage {
                         source_index: descriptor.index,
                         source_path: descriptor.path,
-                        media_type,
-                        extension,
-                        width,
-                        height,
-                        bytes,
+                        media_type: image.media_type,
+                        extension: image.extension,
+                        width: image.width,
+                        height: image.height,
+                        bytes: image.bytes,
                     });
                 }
                 Err(reason)
                     if has_image_extension(&descriptor.path)
-                        || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-                        || bytes.starts_with(&[0xff, 0xd8]) =>
+                        || has_known_image_signature(&bytes) =>
                 {
                     return Err(BaegunError::bad_args(format!(
                         "Unsupported or malformed CBZ image '{}': {reason}",
@@ -309,6 +305,9 @@ fn has_image_extension(path: &str) -> bool {
             extension.eq_ignore_ascii_case("jpg")
                 || extension.eq_ignore_ascii_case("jpeg")
                 || extension.eq_ignore_ascii_case("png")
+                || extension.eq_ignore_ascii_case("gif")
+                || extension.eq_ignore_ascii_case("webp")
+                || extension.eq_ignore_ascii_case("bmp")
         })
 }
 
@@ -451,103 +450,6 @@ fn map_named_entry_error(name: &str, error: ZipError) -> BaegunError {
     } else {
         BaegunError::bad_args(format!("Failed opening CBZ entry '{name}': {error}"))
     }
-}
-
-fn inspect_image(
-    bytes: &[u8],
-) -> std::result::Result<(&'static str, &'static str, u32, u32), String> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        let (width, height) = inspect_png(bytes)?;
-        return Ok(("image/png", "png", width, height));
-    }
-    if bytes.starts_with(&[0xff, 0xd8]) {
-        let (width, height) = inspect_jpeg(bytes)?;
-        return Ok(("image/jpeg", "jpg", width, height));
-    }
-    Err("content is not JPEG or PNG".to_string())
-}
-
-fn inspect_png(bytes: &[u8]) -> std::result::Result<(u32, u32), String> {
-    let mut decoder = png::Decoder::new_with_limits(
-        Cursor::new(bytes),
-        png::Limits {
-            bytes: MAX_DECODER_WORK_BYTES,
-        },
-    );
-    decoder.set_ignore_text_chunk(true);
-    decoder.set_ignore_iccp_chunk(true);
-    let mut reader = decoder
-        .read_info()
-        .map_err(|error| format!("PNG decoder rejected header: {error}"))?;
-    if reader.info().animation_control.is_some() {
-        return Err("animated PNG pages are not supported".to_string());
-    }
-    let width = reader.info().width;
-    let height = reader.info().height;
-    let decoded_bytes = reader
-        .output_buffer_size()
-        .ok_or_else(|| "PNG decoded size overflows allocation limits".to_string())?;
-    validate_image_limits(width, height, decoded_bytes)?;
-    let mut decoded = vec![0_u8; decoded_bytes];
-    reader
-        .next_frame(&mut decoded)
-        .map_err(|error| format!("PNG decoder rejected image data: {error}"))?;
-    Ok((width, height))
-}
-
-fn inspect_jpeg(bytes: &[u8]) -> std::result::Result<(u32, u32), String> {
-    let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
-    decoder.set_max_decoding_buffer_size(MAX_DECODED_IMAGE_BYTES);
-    decoder
-        .read_info()
-        .map_err(|error| format!("JPEG decoder rejected header: {error}"))?;
-    let info = decoder
-        .info()
-        .ok_or_else(|| "JPEG decoder returned no image information".to_string())?;
-    let width = u32::from(info.width);
-    let height = u32::from(info.height);
-    let decoded_upper_bound = pixel_count(width, height)?
-        .checked_mul(4)
-        .and_then(|value| usize::try_from(value).ok())
-        .ok_or_else(|| "JPEG decoded size overflows allocation limits".to_string())?;
-    validate_image_limits(width, height, decoded_upper_bound)?;
-    decoder
-        .decode()
-        .map_err(|error| format!("JPEG decoder rejected image data: {error}"))?;
-    Ok((width, height))
-}
-
-fn validate_image_limits(
-    width: u32,
-    height: u32,
-    decoded_bytes: usize,
-) -> std::result::Result<(), String> {
-    if width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION {
-        return Err(format!(
-            "image dimensions {width}x{height} exceed the {MAX_IMAGE_DIMENSION}-pixel per-axis limit"
-        ));
-    }
-    let pixels = pixel_count(width, height)?;
-    if pixels > MAX_IMAGE_PIXELS {
-        return Err(format!(
-            "image has {pixels} pixels; limit is {MAX_IMAGE_PIXELS}"
-        ));
-    }
-    if decoded_bytes > MAX_DECODED_IMAGE_BYTES {
-        return Err(format!(
-            "decoded image requires {decoded_bytes} bytes; limit is {MAX_DECODED_IMAGE_BYTES} bytes"
-        ));
-    }
-    Ok(())
-}
-
-fn pixel_count(width: u32, height: u32) -> std::result::Result<u64, String> {
-    if width == 0 || height == 0 {
-        return Err("image dimensions must be non-zero".to_string());
-    }
-    u64::from(width)
-        .checked_mul(u64::from(height))
-        .ok_or_else(|| "image pixel count overflowed".to_string())
 }
 
 fn parse_comic_info(bytes: &[u8]) -> Result<ComicInfo> {
@@ -918,8 +820,8 @@ fn xml_escape(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_comic_info_pages, inspect_image, natural_path_cmp, parse_comic_info,
-        validate_observed_limits, ComicPage, MAX_COMPRESSION_RATIO,
+        apply_comic_info_pages, natural_path_cmp, parse_comic_info, validate_observed_limits,
+        ComicPage, MAX_COMPRESSION_RATIO,
     };
     use std::cmp::Ordering;
 
@@ -995,31 +897,6 @@ mod tests {
     }
 
     #[test]
-    fn image_sniffing_does_not_trust_extension() {
-        let malformed = b"not really a png";
-        assert!(inspect_image(malformed).is_err());
-    }
-
-    #[test]
-    fn signature_bearing_malformed_images_fail_decoder_validation() {
-        let fake_jpeg = [
-            0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11,
-            0x00, 0xff, 0xd9,
-        ];
-        assert!(inspect_image(&fake_jpeg).is_err());
-
-        let mut invalid_png = b"\x89PNG\r\n\x1a\n".to_vec();
-        let mut ihdr = Vec::new();
-        ihdr.extend_from_slice(&1_u32.to_be_bytes());
-        ihdr.extend_from_slice(&1_u32.to_be_bytes());
-        ihdr.extend_from_slice(&[8, 0, 0, 0, 0]);
-        append_png_chunk(&mut invalid_png, b"IHDR", &ihdr);
-        append_png_chunk(&mut invalid_png, b"IDAT", b"not zlib data");
-        append_png_chunk(&mut invalid_png, b"IEND", &[]);
-        assert!(inspect_image(&invalid_png).is_err());
-    }
-
-    #[test]
     fn observed_compression_ratio_uses_exact_boundary() {
         validate_observed_limits("page", MAX_COMPRESSION_RATIO, MAX_COMPRESSION_RATIO, 1)
             .expect("exact ratio limit should be accepted");
@@ -1051,15 +928,5 @@ mod tests {
             height: 1,
             bytes: vec![index],
         }
-    }
-
-    fn append_png_chunk(output: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-        output.extend_from_slice(&(data.len() as u32).to_be_bytes());
-        output.extend_from_slice(kind);
-        output.extend_from_slice(data);
-        let mut crc = crc32fast::Hasher::new();
-        crc.update(kind);
-        crc.update(data);
-        output.extend_from_slice(&crc.finalize().to_be_bytes());
     }
 }

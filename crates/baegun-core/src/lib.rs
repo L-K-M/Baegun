@@ -1,5 +1,6 @@
 mod cache;
 mod cbz;
+mod comic_image;
 mod epub;
 mod errors;
 mod metadata;

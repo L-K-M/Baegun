@@ -8,6 +8,7 @@ license.workspace = true
 base64.workspace = true
 chrono.workspace = true
 crc32fast.workspace = true
+image.workspace = true
 jpeg-decoder.workspace = true
 png.workspace = true
 pulldown-cmark.workspace = true
