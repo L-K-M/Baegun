@@ -24,6 +24,7 @@
   import { TauriService } from '#lib/tauri.ts';
   import { notifications } from '#lib/util/notifications.ts';
   import { WindowManager } from '#lib/windowManager.ts';
+  import UpdateNotice from '#lib/components/UpdateNotice.svelte';
 
   type SortColumn = 'file' | 'status' | 'output' | 'detail';
 
@@ -615,9 +616,9 @@
     ondragstart={handleWindowDrag}
   />
 
-  {#if !isWindowShaded}
-    <Notification notifications={$notifications} ondismiss={(id) => notifications.remove(id)} />
+  <UpdateNotice />
 
+  {#if !isWindowShaded}
     {#if errorMessage}
       <ErrorBanner message={errorMessage} onclose={() => (errorMessage = '')} />
     {/if}
@@ -630,6 +631,10 @@
             <Button onclick={clearFinished} disabled={finishedCount === 0}>Clear Finished</Button>
           </div>
           <Button onclick={openSettingsDialog}>Settings...</Button>
+        </div>
+
+        <div class="notification-dock">
+          <Notification notifications={$notifications} ondismiss={(id) => notifications.remove(id)} />
         </div>
 
         <div class="file-table">
@@ -773,6 +778,7 @@
 
 <style>
   .window-frame {
+    box-sizing: border-box;
     /* Monochrome System 7 defaults; the OS accent colors fetched at
        runtime override these via the inline style. */
     --system7-color-accent: #000;
@@ -789,6 +795,26 @@
     box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.2);
     display: flex;
     flex-direction: column;
+  }
+
+  .notification-dock {
+    position: absolute;
+    top: 36px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: var(--system7-z-notification, 1000);
+    width: min(300px, calc(100% - 40px));
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    pointer-events: none;
+  }
+
+  .notification-dock :global(.notification) {
+    position: static;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: none;
   }
 
   .window-frame :global(.notification.success),
@@ -817,6 +843,7 @@
 
   .file-panel {
     flex: 1;
+    position: relative;
   }
 
   .panel-header {
@@ -1053,28 +1080,4 @@
     justify-content: flex-end;
   }
 
-  @media (max-width: 900px) {
-    .settings-footer,
-    .settings-footer-actions,
-    .settings-row,
-    .panel-header,
-    .header-actions,
-    .settings-dialog-toggle-row {
-      flex-direction: column;
-      align-items: flex-start;
-    }
-
-    .path-row {
-      grid-template-columns: 1fr;
-    }
-
-    .col-status,
-    .col-detail {
-      width: 18%;
-    }
-
-    .col-remove {
-      width: 10%;
-    }
-  }
 </style>

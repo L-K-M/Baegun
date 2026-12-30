@@ -41,13 +41,15 @@
   /* Matches @lkmc/system7-ui's Notification chrome: paper fill, ink border, hard
      drop shadow, and its design tokens — so it reads as a System 7 alert. */
   .update-notice {
-    position: fixed;
-    right: 20px;
-    bottom: 20px;
-    z-index: var(--system7-z-notification, 1000);
-    width: 300px;
-    max-width: calc(100vw - 40px);
-    padding: 14px 16px 12px;
+    position: relative;
+    flex: 0 0 auto;
+    align-self: center;
+    max-width: calc(100% - 20px);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 8px 10px 0;
+    padding: 8px 32px 8px 12px;
     background: var(--system7-color-paper, #fff);
     color: var(--system7-color-ink, #000);
     border: 2px solid var(--system7-color-ink, #000);
@@ -56,8 +58,8 @@
   }
 
   .message {
-    margin: 0 0 12px;
-    padding-right: 16px; /* clears the close button */
+    flex: 1;
+    margin: 0;
     font-size: 13px;
     line-height: 1.4;
   }
@@ -67,6 +69,7 @@
     align-items: center;
     justify-content: flex-end;
     gap: 10px;
+    flex-shrink: 0;
   }
 
   .dismiss {
