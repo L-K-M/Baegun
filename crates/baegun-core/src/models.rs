@@ -194,6 +194,7 @@ pub struct ConvertSummary {
     pub images: usize,
     pub cache_hit: bool,
     pub validation: Option<ValidationResult>,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

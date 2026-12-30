@@ -454,6 +454,121 @@ fn converts_cbz_to_fixed_layout_epub_without_ocr() {
 }
 
 #[test]
+fn cbz_skips_malformed_and_unsupported_pages_with_warnings() {
+    let workspace = TestWorkspace::new("cbz-malformed-page");
+    let input_cbz = workspace.path("input/book.cbz");
+    let output_epub = workspace.path("output/book.epub");
+    fs::create_dir_all(input_cbz.parent().expect("input parent should exist"))
+        .expect("input directory should be created");
+
+    let good = png_with_text("page", "GOOD");
+    write_cbz(
+        &input_cbz,
+        &[
+            ("01.png", &good),
+            ("02.jpg", b"\xff\xd8not a complete jpeg"),
+            ("03.tif", b"not a supported image"),
+        ],
+    );
+    let cfg = fixture_config(input_cbz, output_epub.clone(), workspace.path("cache"));
+    let summary = convert_to_epub(&cfg).expect("book should keep readable pages");
+    assert_eq!(summary.pages_processed, 1);
+    assert_eq!(summary.images, 1);
+    assert!(summary
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("Skipped malformed") && warning.contains("02.jpg")));
+    assert!(summary
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("03.tif") && warning.contains("left out")));
+
+    let mut archive = ZipArchive::new(File::open(&output_epub).expect("EPUB should exist"))
+        .expect("EPUB should be readable");
+    let names = zip_entry_names(&mut archive);
+    assert!(names.contains(&"OEBPS/text/page-0001.xhtml".to_string()));
+    assert!(!names.contains(&"OEBPS/text/page-0002.xhtml".to_string()));
+}
+
+#[test]
+fn cbz_fails_when_every_page_is_malformed() {
+    let workspace = TestWorkspace::new("cbz-all-malformed");
+    let input_cbz = workspace.path("input/book.cbz");
+    fs::create_dir_all(input_cbz.parent().expect("input parent should exist"))
+        .expect("input directory should be created");
+    write_cbz(&input_cbz, &[("01.jpg", b"\xff\xd8not a complete jpeg")]);
+    let cfg = fixture_config(
+        input_cbz,
+        workspace.path("output/book.epub"),
+        workspace.path("cache"),
+    );
+    let error = convert_to_epub(&cfg).expect_err("no readable pages must fail");
+    assert_eq!(error.kind, ErrorKind::BadArgs);
+    assert!(error.message.contains("no readable image pages"));
+    assert!(error.message.contains("01.jpg"));
+}
+
+#[test]
+fn rar_and_sevenzip_comics_get_actionable_errors() {
+    let workspace = TestWorkspace::new("rar-comic");
+    let input_cbz = workspace.path("input/comic.cbz");
+    fs::create_dir_all(input_cbz.parent().expect("input parent should exist"))
+        .expect("input directory should be created");
+    fs::write(&input_cbz, b"Rar!\x1a\x07\x01\x00trailing").expect("fixture should be written");
+    let cfg = fixture_config(
+        input_cbz.clone(),
+        workspace.path("output/comic.epub"),
+        workspace.path("cache"),
+    );
+    let error = convert_to_epub(&cfg).expect_err("RAR bytes must be rejected");
+    assert_eq!(error.kind, ErrorKind::BadArgs);
+    assert!(error.message.contains("RAR archive"));
+    assert!(error.message.contains(".cbz"));
+
+    let cbr = workspace.path("input/comic.cbr");
+    fs::write(&cbr, b"Rar!\x1a\x07\x01\x00trailing").expect("fixture should be written");
+    let mut cbr_cfg = fixture_config(
+        cbr,
+        workspace.path("output/comic.epub"),
+        workspace.path("cache"),
+    );
+    cbr_cfg.no_cache = true;
+    let error = convert_to_epub(&cbr_cfg).expect_err(".cbr extension must be rejected");
+    assert_eq!(error.kind, ErrorKind::BadArgs);
+    assert!(error.message.contains(".cbr"));
+    assert!(error.message.contains(".cbz"));
+
+    let sevenzip = workspace.path("input/other.cbz");
+    fs::write(&sevenzip, b"7z\xbc\xaf\x27\x1cstuff").expect("fixture should be written");
+    let cfg = fixture_config(
+        sevenzip,
+        workspace.path("output/comic.epub"),
+        workspace.path("cache"),
+    );
+    let error = convert_to_epub(&cfg).expect_err("7z bytes must be rejected");
+    assert_eq!(error.kind, ErrorKind::BadArgs);
+    assert!(error.message.contains("7z archive"));
+}
+
+#[test]
+fn truncated_zip_gets_a_hint() {
+    let workspace = TestWorkspace::new("truncated-zip");
+    let input_cbz = workspace.path("input/broken.cbz");
+    fs::create_dir_all(input_cbz.parent().expect("input parent should exist"))
+        .expect("input directory should be created");
+    fs::write(&input_cbz, b"PK\x03\x04truncated").expect("fixture should be written");
+    let cfg = fixture_config(
+        input_cbz,
+        workspace.path("output/broken.epub"),
+        workspace.path("cache"),
+    );
+    let error = convert_to_epub(&cfg).expect_err("truncated ZIP must fail");
+    assert_eq!(error.kind, ErrorKind::BadArgs);
+    assert!(error.message.contains("Invalid CBZ ZIP archive"));
+    assert!(error.message.contains("incomplete") || error.message.contains("not a ZIP"));
+}
+
+#[test]
 fn cbz_rejects_path_traversal_entries() {
     let workspace = TestWorkspace::new("cbz-traversal");
     let input_cbz = workspace.path("bad.cbz");

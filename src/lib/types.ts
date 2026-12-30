@@ -41,6 +41,7 @@ export interface ConvertResponse {
   cache_hit: boolean;
   validation_warnings: number;
   validation_errors: number;
+  warnings: string[];
 }
 
 export type ConvertStage =

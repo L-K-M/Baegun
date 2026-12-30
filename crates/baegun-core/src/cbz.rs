@@ -68,7 +68,7 @@ struct ComicInfoPage {
     front_cover: bool,
 }
 
-pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize)> {
+pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize, Vec<String>)> {
     if cfg.comic_mode {
         return Err(BaegunError::bad_args(
             "--comic is PDF-only; CBZ files are always rendered as fixed-layout image pages.",
@@ -89,7 +89,7 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize)> {
     })?;
     let mut archive = ZipArchive::new(file).map_err(|error| {
         BaegunError::bad_args(format!(
-            "Invalid CBZ ZIP archive '{}': {error}",
+            "Invalid CBZ ZIP archive '{}': {error}. The file may be incomplete or not a ZIP archive.",
             cfg.input_pdf.display()
         ))
     })?;
@@ -97,6 +97,8 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize)> {
     let descriptors = inspect_archive(&mut archive)?;
     let mut comic_info = ComicInfo::default();
     let mut pages = Vec::new();
+    let mut malformed_pages = Vec::<(String, String)>::new();
+    let mut unsupported_pages = Vec::<String>::new();
     let mut total_expanded = 0_u64;
 
     for descriptor in descriptors {
@@ -126,20 +128,52 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize)> {
                         || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
                         || bytes.starts_with(&[0xff, 0xd8]) =>
                 {
-                    return Err(BaegunError::bad_args(format!(
-                        "Unsupported or malformed CBZ image '{}': {reason}",
-                        descriptor.path
-                    )))
+                    malformed_pages.push((descriptor.path, reason));
+                }
+                Err(_reason) if has_other_image_extension(&descriptor.path) => {
+                    unsupported_pages.push(descriptor.path);
                 }
                 Err(_) => {}
             },
         }
     }
 
-    if pages.is_empty() {
-        return Err(BaegunError::bad_args(
-            "CBZ archive contains no supported JPEG or PNG pages.",
+    let mut warnings = Vec::new();
+    if malformed_pages.len() == 1 {
+        let (path, reason) = &malformed_pages[0];
+        warnings.push(format!("Skipped malformed CBZ image '{path}': {reason}."));
+    } else if malformed_pages.len() > 1 {
+        let names = malformed_pages
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect::<Vec<_>>();
+        warnings.push(format!(
+            "Skipped {} malformed CBZ image pages: {}.",
+            malformed_pages.len(),
+            limited_name_list(&names)
         ));
+    }
+    if !unsupported_pages.is_empty() {
+        let (subject, verb) = if unsupported_pages.len() == 1 {
+            ("unsupported CBZ image page", "was")
+        } else {
+            ("unsupported CBZ image pages", "were")
+        };
+        warnings.push(format!(
+            "{subject} {verb} left out: {}.",
+            limited_name_list(&unsupported_pages)
+        ));
+    }
+
+    if pages.is_empty() {
+        let rejected = if warnings.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", warnings.join("; "))
+        };
+        return Err(BaegunError::bad_args(format!(
+            "CBZ archive contains no readable image pages{rejected}."
+        )));
     }
 
     pages.sort_by(|left, right| {
@@ -155,7 +189,7 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize)> {
     }
     let page_count = pages.len();
     let rendered = render_book(cfg, comic_info, pages, cover_page, source_hash);
-    Ok((rendered, page_count))
+    Ok((rendered, page_count, warnings))
 }
 
 fn inspect_archive(archive: &mut ZipArchive<File>) -> Result<Vec<EntryDescriptor>> {
@@ -309,6 +343,33 @@ fn has_image_extension(path: &str) -> bool {
             extension.eq_ignore_ascii_case("jpg")
                 || extension.eq_ignore_ascii_case("jpeg")
                 || extension.eq_ignore_ascii_case("png")
+        })
+}
+
+fn limited_name_list(names: &[String]) -> String {
+    let shown = names
+        .iter()
+        .take(5)
+        .map(|name| format!("'{name}'"))
+        .collect::<Vec<_>>();
+    let mut text = shown.join(", ");
+    if names.len() > shown.len() {
+        text.push_str(&format!(" and {} more", names.len() - shown.len()));
+    }
+    text
+}
+
+fn has_other_image_extension(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|extension| {
+            [
+                "gif", "webp", "bmp", "tif", "tiff", "avif", "heic", "heif", "jxl", "jp2", "j2k",
+                "tga", "dds", "psd", "ico", "svg",
+            ]
+            .iter()
+            .any(|known| extension.eq_ignore_ascii_case(known))
         })
 }
 

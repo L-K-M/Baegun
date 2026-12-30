@@ -43,6 +43,11 @@ pub fn detect_source_format(path: &Path) -> Result<SourceFormat> {
     let expected = match extension.as_str() {
         "pdf" => SourceFormat::Pdf,
         "cbz" => SourceFormat::Cbz,
+        "cbr" | "rar" | "cb7" | "7z" => {
+            return Err(BaegunError::bad_args(format!(
+                "Unsupported input extension '.{extension}'; Baegun reads ZIP-based .cbz comics. Unpack and repackage this archive as a .cbz file."
+            )))
+        }
         _ => {
             return Err(BaegunError::bad_args(format!(
                 "Unsupported input extension '.{extension}'; expected .pdf or .cbz."
@@ -73,6 +78,20 @@ pub fn detect_source_format(path: &Path) -> Result<SourceFormat> {
         }
     };
     if !valid {
+        if expected == SourceFormat::Cbz {
+            if signature.starts_with(b"Rar!\x1a\x07") {
+                return Err(BaegunError::bad_args(format!(
+                    "Input '{}' is a RAR archive, not a ZIP-based CBZ. Unpack it and repackage the pages as a .cbz file.",
+                    path.display()
+                )));
+            }
+            if signature.starts_with(b"7z\xbc\xaf\x27\x1c") {
+                return Err(BaegunError::bad_args(format!(
+                    "Input '{}' is a 7z archive, not a ZIP-based CBZ. Unpack it and repackage the pages as a .cbz file.",
+                    path.display()
+                )));
+            }
+        }
         return Err(BaegunError::bad_args(format!(
             "Input '{}' does not have a valid {} signature.",
             path.display(),
@@ -288,6 +307,7 @@ where
         images: rendered.images.len(),
         cache_hit,
         validation,
+        warnings: Vec::new(),
     };
 
     emit_progress(
@@ -323,7 +343,7 @@ where
         "Validating and ordering local CBZ pages",
         Some(false),
     );
-    let (rendered, pages_processed) = cbz::load_cbz(cfg)?;
+    let (rendered, pages_processed, warnings) = cbz::load_cbz(cfg)?;
 
     emit_progress(
         &mut on_progress,
@@ -361,6 +381,7 @@ where
         images: rendered.images.len(),
         cache_hit: false,
         validation,
+        warnings,
     };
     emit_progress(
         &mut on_progress,
