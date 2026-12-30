@@ -33,6 +33,12 @@ export interface ConvertRequest {
   verbose?: boolean;
 }
 
+export interface ApiKeyStatus {
+  stored: boolean;
+  environment: boolean;
+  configured: boolean;
+}
+
 export interface ConvertResponse {
   output_path: string;
   pages_processed: number;

@@ -20,7 +20,13 @@
     getSystem7WindowStyle
   } from '@lkmc/system7-ui';
 
-  import type { ConversionJob, ConvertProgressEvent, ConvertRequest, SystemColors } from '#lib/types.ts';
+  import type {
+    ApiKeyStatus,
+    ConversionJob,
+    ConvertProgressEvent,
+    ConvertRequest,
+    SystemColors
+  } from '#lib/types.ts';
   import { TauriService } from '#lib/tauri.ts';
   import { notifications } from '#lib/util/notifications.ts';
   import { WindowManager } from '#lib/windowManager.ts';
@@ -39,11 +45,14 @@
   const SETTINGS_STORAGE_KEY = 'baegun.desktop.settings.v1';
 
   type PersistedSettings = {
-    apiKey: string;
     outputDir: string;
     includeImages: boolean;
     comicMode: boolean;
     validate: boolean;
+  };
+
+  type LegacyPersistedSettings = Partial<PersistedSettings> & {
+    apiKey?: unknown;
   };
 
   const STAGE_LABELS: Record<ConvertProgressEvent['stage'], string> = {
@@ -56,7 +65,9 @@
   };
 
   let jobs: ConversionJob[] = [];
-  let apiKey = '';
+  let apiKeyInput = '';
+  let apiKeyStatus: ApiKeyStatus = { stored: false, environment: false, configured: false };
+  let apiKeyBusy = false;
   let outputDir = '';
   let includeImages = true;
   let comicMode = false;
@@ -89,7 +100,7 @@
   $: doneCount = jobs.filter((job) => job.status === 'done').length;
   $: finishedCount = jobs.filter((job) => job.status === 'done' || job.status === 'error').length;
   $: sortedJobs = [...jobs].sort((left, right) => compareJobs(left, right, sortColumn, sortDirection));
-  $: missingApiKey = apiKey.trim().length === 0;
+  $: missingApiKey = !apiKeyStatus.configured;
   $: pendingPdfCount = jobs.filter((job) => job.status === 'pending' && isPdf(job.path)).length;
   $: pendingPdfNeedsApiKey = missingApiKey && pendingPdfCount > 0;
   $: missingOutputDir = outputDir.trim().length === 0;
@@ -111,7 +122,6 @@
 
   $: if (settingsLoaded) {
     persistSettings({
-      apiKey,
       outputDir,
       includeImages,
       comicMode,
@@ -137,18 +147,14 @@
     statusMessage = `${basename(progress.input_path)} · ${stageLabel}: ${progress.message}${cancelSuffix}`;
   }
 
-  function loadPersistedSettings() {
+  function loadPersistedSettings(): string | null {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) {
-      return;
+      return null;
     }
 
     try {
-      const parsed = JSON.parse(raw) as Partial<PersistedSettings>;
-
-      if (typeof parsed.apiKey === 'string') {
-        apiKey = parsed.apiKey;
-      }
+      const parsed = JSON.parse(raw) as LegacyPersistedSettings;
 
       if (typeof parsed.outputDir === 'string') {
         outputDir = parsed.outputDir;
@@ -165,8 +171,37 @@
       if (typeof parsed.validate === 'boolean') {
         validate = parsed.validate;
       }
+
+      if (typeof parsed.apiKey === 'string' && parsed.apiKey.trim().length > 0) {
+        return parsed.apiKey.trim();
+      }
     } catch {
       localStorage.removeItem(SETTINGS_STORAGE_KEY);
+    }
+    return null;
+  }
+
+  async function initializeSettings(legacyApiKey: string | null) {
+    if (legacyApiKey) {
+      try {
+        apiKeyStatus = await TauriService.storeApiKey(legacyApiKey);
+        notifications.add('Moved the saved API key out of the window storage.', 'info');
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        notifications.add(`Could not move the saved API key into private storage: ${message}`, 'error');
+        return;
+      }
+    }
+
+    await refreshApiKeyStatus();
+    settingsLoaded = true;
+  }
+
+  async function refreshApiKeyStatus() {
+    try {
+      apiKeyStatus = await TauriService.apiKeyStatus();
+    } catch {
+      // Keep the previous status; conversion will report a missing key if needed.
     }
   }
 
@@ -175,8 +210,8 @@
   }
 
   onMount(() => {
-    loadPersistedSettings();
-    settingsLoaded = true;
+    const legacyApiKey = loadPersistedSettings();
+    void initializeSettings(legacyApiKey);
     void loadSystemColors();
 
     const unlistenFocus = appWindow.onFocusChanged(({ payload }) => {
@@ -262,6 +297,43 @@
 
   function openSettingsDialog() {
     showSettingsDialog = true;
+    void refreshApiKeyStatus();
+  }
+
+  async function saveApiKey() {
+    const key = apiKeyInput.trim();
+    if (!key || apiKeyBusy) {
+      return;
+    }
+
+    apiKeyBusy = true;
+    try {
+      apiKeyStatus = await TauriService.storeApiKey(key);
+      apiKeyInput = '';
+      notifications.add('API key saved outside the window storage.', 'success');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      notifications.add(message, 'error');
+    } finally {
+      apiKeyBusy = false;
+    }
+  }
+
+  async function removeSavedApiKey() {
+    if (apiKeyBusy) {
+      return;
+    }
+
+    apiKeyBusy = true;
+    try {
+      apiKeyStatus = await TauriService.clearApiKey();
+      notifications.add('Saved API key removed.', 'info');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      notifications.add(message, 'error');
+    } finally {
+      apiKeyBusy = false;
+    }
   }
 
   function closeSettingsDialog() {
@@ -396,7 +468,8 @@
     }
 
     if (pendingPdfNeedsApiKey) {
-      errorMessage = 'Missing API key. Pending PDFs require a Mistral key; CBZ files do not.';
+      errorMessage =
+        'Missing API key. Pending PDFs require a Mistral key; CBZ files do not. Save one in Settings.';
       return;
     }
 
@@ -445,7 +518,6 @@
       const request: ConvertRequest = {
         input_path: job.path,
         output_path: outputPath,
-        api_key: apiKey,
         language: 'en',
         include_images: isPdf(job.path) ? includeImages || comicMode : true,
         comic_mode: isPdf(job.path) && comicMode,
@@ -723,13 +795,34 @@
           Mistral API key
           <TextInput
             type="password"
-            bind:value={apiKey}
+            bind:value={apiKeyInput}
             clearable
-            placeholder="ufuVDexxxxxxxxxxxxxxxxxxxxxxxx"
+            placeholder={apiKeyStatus.stored
+              ? 'Enter a new key to replace the saved one'
+              : 'Enter your Mistral API key'}
           />
         </label>
         <div class="settings-dialog-meta">
-          <p class="settings-dialog-hint">This key is used for PDF OCR requests to Mistral. CBZ conversion is local.</p>
+          <p class="settings-dialog-hint">
+            {#if apiKeyStatus.stored}
+              A key is saved on this computer in a private file and is not shown in the window.
+            {:else if apiKeyStatus.environment}
+              Using the MISTRAL_API_KEY environment variable. Save a key here to use a different one.
+            {:else}
+              No key saved. PDF conversion needs a Mistral key; CBZ conversion is local.
+            {/if}
+          </p>
+          <div class="settings-key-actions">
+            <Button
+              onclick={saveApiKey}
+              disabled={apiKeyBusy || apiKeyInput.trim().length === 0}
+            >
+              Save Key
+            </Button>
+            {#if apiKeyStatus.stored}
+              <Button onclick={removeSavedApiKey} disabled={apiKeyBusy}>Remove Saved Key</Button>
+            {/if}
+          </div>
           <button type="button" class="settings-link" onclick={openMistralApiKeysPage}>
             Open Mistral API keys ->
           </button>
@@ -1024,6 +1117,14 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
+  }
+
+  .settings-key-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    align-items: center;
+    margin: 4px 0;
   }
 
   .settings-link {

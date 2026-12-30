@@ -110,6 +110,7 @@ CBZ archives are read in place without extraction. Baegun rejects encrypted entr
 
 - Use **Add Books** or drag and drop to queue PDF and CBZ files.
 - Open `Settings...` to set your Mistral API key and conversion toggles (`Include images`, `PDF comic mode`, `Run epubcheck`). The API key is required only while pending PDFs exist.
+- The desktop app stores a saved API key outside WebView storage in a private file under its configuration folder (owner-only permissions on Unix), never displays it again, and passes it to the backend inside Rust. A key previously saved in `localStorage` by older versions is migrated once and removed from window storage. `MISTRAL_API_KEY` is used as a fallback when no key is saved; CBZ conversion needs no key.
 - Desktop PDF conversions store OCR cache files in the operating system's app cache directory. CBZ conversion is local and emits no OCR/cache progress stage.
 - When `Run epubcheck` is enabled, the desktop app resolves `epubcheck` from `PATH`, bundled resources, common Homebrew/MacPorts locations, or `EPUBCHECK_BIN`.
 - `PDF comic mode` emits one image-first EPUB chapter per PDF page using OCR image payloads. CBZ always emits fixed-layout image pages.

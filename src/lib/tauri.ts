@@ -1,6 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import type { ConvertProgressEvent, ConvertRequest, ConvertResponse, SystemColors } from './types';
+import type {
+  ApiKeyStatus,
+  ConvertProgressEvent,
+  ConvertRequest,
+  ConvertResponse,
+  SystemColors
+} from './types';
 
 const CONVERT_PROGRESS_EVENT = 'baegun://convert-progress';
 
@@ -19,6 +25,18 @@ export class TauriService {
     return await listen<ConvertProgressEvent>(CONVERT_PROGRESS_EVENT, (event) => {
       handler(event.payload);
     });
+  }
+
+  static async apiKeyStatus(): Promise<ApiKeyStatus> {
+    return await invoke('api_key_status');
+  }
+
+  static async storeApiKey(key: string): Promise<ApiKeyStatus> {
+    return await invoke('store_api_key', { key });
+  }
+
+  static async clearApiKey(): Promise<ApiKeyStatus> {
+    return await invoke('clear_api_key');
   }
 
   static async isDirectory(path: string): Promise<boolean> {

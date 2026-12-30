@@ -1,4 +1,5 @@
 mod commands;
+mod secrets;
 mod system_colors;
 mod updates;
 
@@ -11,6 +12,9 @@ pub fn run() {
             commands::convert_book,
             commands::convert_pdf,
             commands::is_directory,
+            commands::api_key_status,
+            commands::store_api_key,
+            commands::clear_api_key,
             commands::get_system_colors,
             updates::check_self_update,
             updates::open_release_url

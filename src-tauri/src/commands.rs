@@ -46,6 +46,13 @@ pub struct ConvertResponse {
     pub validation_errors: usize,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ApiKeyStatus {
+    pub stored: bool,
+    pub environment: bool,
+    pub configured: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ConvertProgressEvent {
     pub input_path: String,
@@ -68,10 +75,7 @@ pub async fn convert_book(
         .map(PathBuf::from)
         .unwrap_or_else(|| input_path.with_extension("epub"));
 
-    let api_key = request
-        .api_key
-        .or_else(|| env::var("MISTRAL_API_KEY").ok())
-        .filter(|value| !value.trim().is_empty());
+    let api_key = resolve_api_key(&app, request.api_key);
 
     let table_format = request
         .table_format
@@ -165,6 +169,65 @@ pub async fn convert_pdf(
     request: ConvertRequest,
 ) -> Result<ConvertResponse, String> {
     convert_book(app, request).await
+}
+
+#[tauri::command]
+pub fn api_key_status(app: tauri::AppHandle) -> Result<ApiKeyStatus, String> {
+    Ok(read_api_key_status(&app))
+}
+
+#[tauri::command]
+pub fn store_api_key(app: tauri::AppHandle, key: String) -> Result<ApiKeyStatus, String> {
+    let config_dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|error| format!("Failed resolving the app config directory: {error}"))?;
+    crate::secrets::store_api_key(&config_dir, &key)?;
+    Ok(read_api_key_status(&app))
+}
+
+#[tauri::command]
+pub fn clear_api_key(app: tauri::AppHandle) -> Result<ApiKeyStatus, String> {
+    let config_dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|error| format!("Failed resolving the app config directory: {error}"))?;
+    crate::secrets::clear_api_key(&config_dir)?;
+    Ok(read_api_key_status(&app))
+}
+
+fn read_api_key_status(app: &tauri::AppHandle) -> ApiKeyStatus {
+    let stored = app
+        .path()
+        .app_config_dir()
+        .ok()
+        .and_then(|dir| crate::secrets::load_api_key(&dir))
+        .is_some();
+    let environment = environment_api_key().is_some();
+    ApiKeyStatus {
+        stored,
+        environment,
+        configured: stored || environment,
+    }
+}
+
+fn resolve_api_key(app: &tauri::AppHandle, requested: Option<String>) -> Option<String> {
+    requested
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            app.path()
+                .app_config_dir()
+                .ok()
+                .and_then(|dir| crate::secrets::load_api_key(&dir))
+        })
+        .or_else(environment_api_key)
+}
+
+fn environment_api_key() -> Option<String> {
+    env::var("MISTRAL_API_KEY")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 #[tauri::command]
