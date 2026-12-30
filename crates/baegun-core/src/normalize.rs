@@ -30,11 +30,13 @@ pub fn normalize_to_rendered_book(
         .clone()
         .unwrap_or_else(|| cfg.language.clone());
 
+    let known_running_heads = collect_known_running_heads(&pages);
     let mut page_markdown = Vec::new();
     for page in &pages {
         let mut markdown = page.markdown.clone();
 
         markdown = strip_header_footer(markdown, page.header.as_deref(), page.footer.as_deref());
+        markdown = strip_known_running_head(markdown, &known_running_heads);
         markdown = replace_table_placeholders(markdown, page, cfg.table_format);
 
         if cfg.include_images {
@@ -49,7 +51,8 @@ pub fn normalize_to_rendered_book(
         }
     }
 
-    let full_markdown = page_markdown.join("\n\n");
+    let full_markdown = join_page_text(page_markdown);
+    let full_markdown = normalize_scene_breaks(full_markdown);
     let chapter_drafts = split_into_chapters(&full_markdown);
 
     if chapter_drafts.is_empty() {
@@ -260,6 +263,329 @@ fn decode_ocr_image_base64(encoded: &str) -> std::result::Result<Vec<u8>, base64
     } else {
         BASE64.decode(payload)
     }
+}
+
+fn collect_known_running_heads(pages: &[OcrPage]) -> HashSet<String> {
+    pages
+        .iter()
+        .filter_map(|page| page.header.as_deref())
+        .map(normalize_running_head)
+        .filter(|header| !header.is_empty())
+        .collect()
+}
+
+fn normalize_running_head(value: &str) -> String {
+    value
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn strip_known_running_head(markdown: String, known_headers: &HashSet<String>) -> String {
+    if known_headers.is_empty() {
+        return markdown;
+    }
+    let trimmed_start = markdown.trim_start();
+    if trimmed_start.is_empty() || trimmed_start.starts_with('#') {
+        return markdown;
+    }
+    let (first_line, rest) = match trimmed_start.split_once('\n') {
+        Some((line, rest)) => (line, rest),
+        None => (trimmed_start, ""),
+    };
+    let candidate = normalize_running_head(first_line);
+    if candidate.is_empty() {
+        return markdown;
+    }
+    let without_leading_number = candidate
+        .trim_start_matches(|character: char| {
+            character.is_ascii_digit() || character.is_whitespace()
+        })
+        .trim();
+    let without_trailing_number = candidate
+        .trim_end_matches(|character: char| character.is_ascii_digit() || character.is_whitespace())
+        .trim();
+    let matches_header = known_headers.contains(&candidate)
+        || (without_leading_number != candidate && known_headers.contains(without_leading_number))
+        || (without_trailing_number != candidate
+            && known_headers.contains(without_trailing_number));
+    if matches_header {
+        rest.trim_start_matches('\n').to_owned()
+    } else {
+        markdown
+    }
+}
+
+fn join_page_text(pages: Vec<String>) -> String {
+    let mut combined = String::new();
+    for page in pages {
+        if combined.is_empty() {
+            combined = page;
+        } else {
+            combined = join_page_boundary(&combined, &page);
+        }
+    }
+    combined
+}
+
+fn join_page_boundary(previous: &str, next: &str) -> String {
+    let previous = previous.trim_end();
+    let next = next.trim_start();
+    if previous.is_empty() {
+        return next.to_owned();
+    }
+    if next.is_empty() {
+        return previous.to_owned();
+    }
+
+    let (previous_prefix, previous_last) = match previous.rsplit_once("\n\n") {
+        Some((prefix, last)) => (Some(prefix), last),
+        None => (None, previous),
+    };
+    let (next_first, next_rest) = match next.split_once("\n\n") {
+        Some((first, rest)) => (first, Some(rest)),
+        None => (next, None),
+    };
+
+    if !should_join_blocks(previous_last, next_first) {
+        return format!("{previous}\n\n{next}");
+    }
+
+    let mut joined = String::new();
+    if let Some(prefix) = previous_prefix {
+        joined.push_str(prefix.trim_end());
+        joined.push_str("\n\n");
+    }
+    joined.push_str(&join_blocks(previous_last, next_first));
+    if let Some(rest) = next_rest {
+        joined.push_str("\n\n");
+        joined.push_str(rest.trim_start_matches('\n'));
+    }
+    joined
+}
+
+fn should_join_blocks(previous: &str, next: &str) -> bool {
+    if !is_plain_paragraph_block(previous) || !is_plain_paragraph_block(next) {
+        return false;
+    }
+    let previous = previous.trim_end();
+    let next = next.trim_start();
+    let Some(last) = previous.chars().last() else {
+        return false;
+    };
+    let Some(first) = leading_text_char(next) else {
+        return false;
+    };
+
+    if is_word_break_hyphen(last) && first.is_alphabetic() {
+        return true;
+    }
+    if ends_with_terminal_punctuation(previous) {
+        return false;
+    }
+    if matches!(last, ',' | ';' | ':' | '—' | '–' | '、' | '，') {
+        return true;
+    }
+    if is_cjk_like(last) && is_cjk_like(first) {
+        return true;
+    }
+    if matches!(last, '、' | '，' | '」' | '』' | '）') && is_cjk_like(first) {
+        return true;
+    }
+    if first.is_alphabetic() && !first.is_uppercase() {
+        return true;
+    }
+    // Opening dialogue quotation marks usually continue a broken speech
+    // paragraph when the previous page did not end a sentence.
+    matches!(
+        next.chars().next(),
+        Some('"' | '\'' | '“' | '‘' | '«' | '„' | '「' | '『')
+    )
+}
+
+fn is_plain_paragraph_block(block: &str) -> bool {
+    let trimmed = block.trim();
+    if trimmed.is_empty() || trimmed.contains("![") {
+        return false;
+    }
+    let first_line_raw = trimmed.lines().next().unwrap_or("");
+    if first_line_raw.starts_with("    ") || first_line_raw.starts_with('\t') {
+        return false;
+    }
+    let first_line = first_line_raw.trim_start();
+    !(first_line.starts_with('#')
+        || first_line.starts_with('>')
+        || first_line.starts_with('<')
+        || first_line.starts_with('|')
+        || first_line.starts_with("```")
+        || first_line.starts_with("~~~")
+        || first_line.starts_with("[^")
+        || first_line.starts_with("- ")
+        || first_line.starts_with("* ")
+        || first_line.starts_with("+ ")
+        || is_star_break_line(first_line)
+        || is_thematic_break_line(first_line)
+        || starts_with_ordered_list_marker(first_line))
+}
+
+fn starts_with_ordered_list_marker(line: &str) -> bool {
+    let digits = line
+        .chars()
+        .take_while(|character| character.is_ascii_digit())
+        .count();
+    if digits == 0 {
+        return false;
+    }
+    let rest = &line[digits..];
+    let Some(first) = rest.chars().next() else {
+        return false;
+    };
+    if !matches!(first, '.' | ')') {
+        return false;
+    }
+    rest[first.len_utf8()..]
+        .chars()
+        .next()
+        .is_some_and(char::is_whitespace)
+}
+
+fn is_star_break_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    !trimmed.is_empty()
+        && trimmed
+            .chars()
+            .all(|character| character == '*' || character.is_whitespace())
+        && trimmed.chars().any(|character| character == '*')
+}
+
+fn is_thematic_break_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.len() < 3 {
+        return false;
+    }
+    let marker = trimmed.chars().next().unwrap_or(' ');
+    matches!(marker, '-' | '*' | '_')
+        && trimmed
+            .chars()
+            .all(|character| character == marker || character.is_whitespace())
+        && trimmed
+            .chars()
+            .filter(|character| *character == marker)
+            .count()
+            >= 3
+}
+
+fn is_word_break_hyphen(character: char) -> bool {
+    matches!(character, '-' | '\u{2010}' | '\u{2011}' | '\u{00ad}')
+}
+
+fn leading_text_char(text: &str) -> Option<char> {
+    for character in text.trim_start().chars() {
+        if !matches!(
+            character,
+            '"' | '\'' | '“' | '‘' | '«' | '„' | '「' | '『' | '(' | '[' | '*' | '_'
+        ) {
+            return Some(character);
+        }
+    }
+    None
+}
+
+fn ends_with_terminal_punctuation(text: &str) -> bool {
+    let mut chars = text.trim_end().chars().rev().peekable();
+    while let Some(&character) = chars.peek() {
+        if matches!(
+            character,
+            '"' | '\'' | '”' | '’' | '»' | ')' | ']' | '}' | '*' | '_'
+        ) {
+            chars.next();
+        } else {
+            break;
+        }
+    }
+    matches!(
+        chars.next(),
+        Some('.' | '!' | '?' | '…' | '。' | '！' | '？' | '‼' | '⁇')
+    )
+}
+
+fn is_cjk_like(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x3040..=0x30FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+            | 0x20000..=0x2FA1F
+    )
+}
+
+fn join_blocks(previous: &str, next: &str) -> String {
+    let previous = previous.trim_end();
+    let next = next.trim_start();
+    if previous.ends_with(is_word_break_hyphen) {
+        let stem = &previous[..previous.len() - previous.chars().last().unwrap().len_utf8()];
+        return format!("{stem}{next}");
+    }
+    if cjk_needs_no_space(previous, next) {
+        return format!("{previous}{next}");
+    }
+    format!("{previous} {next}")
+}
+
+fn cjk_needs_no_space(previous: &str, next: &str) -> bool {
+    let Some(last) = previous.chars().last() else {
+        return false;
+    };
+    let Some(first) = leading_text_char(next) else {
+        return false;
+    };
+    (is_cjk_like(last) || matches!(last, '、' | '，' | '」' | '』' | '）'))
+        && (is_cjk_like(first) || matches!(first, '「' | '『' | '（'))
+}
+
+fn normalize_scene_breaks(markdown: String) -> String {
+    let lines = markdown.lines().collect::<Vec<_>>();
+    let mut output = Vec::new();
+    let mut index = 0_usize;
+    while index < lines.len() {
+        if !is_star_break_line(lines[index]) {
+            output.push(lines[index]);
+            index += 1;
+            continue;
+        }
+        let mut cursor = index;
+        let mut star_lines = 0_usize;
+        let mut last_star = index;
+        while cursor < lines.len() {
+            if is_star_break_line(lines[cursor]) {
+                star_lines += 1;
+                last_star = cursor;
+                cursor += 1;
+            } else if lines[cursor].trim().is_empty() {
+                cursor += 1;
+            } else {
+                break;
+            }
+        }
+        if star_lines >= 3 {
+            if !output.is_empty()
+                && !output
+                    .last()
+                    .is_some_and(|line: &&str| line.trim().is_empty())
+            {
+                output.push("");
+            }
+            output.push("---");
+            index = last_star + 1;
+        } else {
+            output.push(lines[index]);
+            index += 1;
+        }
+    }
+    output.join("\n")
 }
 
 fn strip_header_footer(mut markdown: String, header: Option<&str>, footer: Option<&str>) -> String {
@@ -909,12 +1235,88 @@ fn xml_escape(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_ocr_image_base64, make_xhtml_compatible, render_markdown_to_html,
-        replace_table_placeholders, resolve_comic_page_image_path, split_into_chapters,
+        decode_ocr_image_base64, join_page_text, make_xhtml_compatible, normalize_scene_breaks,
+        render_markdown_to_html, replace_table_placeholders, resolve_comic_page_image_path,
+        split_into_chapters, strip_known_running_head,
     };
     use crate::models::{OcrPage, OcrTable, TableFormat};
     use serde_json::json;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
+
+    #[test]
+    fn page_boundaries_join_split_sentences_and_hyphenated_words() {
+        let joined = join_page_text(vec!["He began to".to_string(), "wonder why.".to_string()]);
+        assert_eq!(joined, "He began to wonder why.");
+
+        let dehyphenated = join_page_text(vec!["Hel-".to_string(), "fern, die kamen.".to_string()]);
+        assert_eq!(dehyphenated, "Helfern, die kamen.");
+    }
+
+    #[test]
+    fn page_boundaries_keep_separate_paragraphs_and_blocks() {
+        assert_eq!(
+            join_page_text(vec!["First ends.".to_string(), "Next starts.".to_string()]),
+            "First ends.\n\nNext starts."
+        );
+        assert_eq!(
+            join_page_text(vec!["# Heading".to_string(), "Body text.".to_string()]),
+            "# Heading\n\nBody text."
+        );
+        assert_eq!(
+            join_page_text(vec!["A paragraph".to_string(), "- list item".to_string()]),
+            "A paragraph\n\n- list item"
+        );
+        assert_eq!(
+            join_page_text(vec![
+                "A paragraph".to_string(),
+                "![img](a.jpeg)".to_string()
+            ]),
+            "A paragraph\n\n![img](a.jpeg)"
+        );
+    }
+
+    #[test]
+    fn page_boundaries_join_cjk_without_space_and_caseless_scripts_with_space() {
+        assert_eq!(
+            join_page_text(vec!["山路を".to_string(), "登りながら。".to_string()]),
+            "山路を登りながら。"
+        );
+        assert_eq!(
+            join_page_text(vec!["وشديدة".to_string(), "الدقّة.".to_string()]),
+            "وشديدة الدقّة."
+        );
+    }
+
+    #[test]
+    fn known_running_head_with_page_number_is_removed() {
+        let known = HashSet::from(["down the rabbit-hole".to_string()]);
+        assert_eq!(
+            strip_known_running_head(
+                "9 DOWN THE RABBIT-HOLE\n\nThe body starts here.".to_string(),
+                &known
+            ),
+            "The body starts here."
+        );
+        assert_eq!(
+            strip_known_running_head("# DOWN THE RABBIT-HOLE\n\nBody".to_string(), &known),
+            "# DOWN THE RABBIT-HOLE\n\nBody"
+        );
+        assert_eq!(
+            strip_known_running_head("Ordinary text starts.".to_string(), &known),
+            "Ordinary text starts."
+        );
+    }
+
+    #[test]
+    fn three_star_scene_break_becomes_a_thematic_break() {
+        let normalized = normalize_scene_breaks("Before\n\n*\n\n*\n\n*\n\nAfter".to_string());
+        assert!(normalized.contains("---"));
+        assert!(!normalized.contains("*\n\n*"));
+        assert_eq!(
+            normalize_scene_breaks("Before\n\n*\n\nAfter".to_string()),
+            "Before\n\n*\n\nAfter"
+        );
+    }
 
     #[test]
     fn split_uses_h1_boundaries() {
