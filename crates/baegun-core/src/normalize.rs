@@ -3,6 +3,7 @@ use crate::models::{
     BookMetadata, ConvertConfig, ImageAsset, MistralOcrResponse, OcrPage, OcrTable,
     PageProgressionDirection, RenderedBook, RenderedChapter, TableFormat,
 };
+use crate::page_text::join_pages;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use pulldown_cmark::{html, Options, Parser};
@@ -49,7 +50,7 @@ pub fn normalize_to_rendered_book(
         }
     }
 
-    let full_markdown = page_markdown.join("\n\n");
+    let full_markdown = join_pages(&pages, &mut page_markdown);
     let chapter_drafts = split_into_chapters(&full_markdown);
 
     if chapter_drafts.is_empty() {
