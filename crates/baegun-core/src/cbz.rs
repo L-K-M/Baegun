@@ -99,6 +99,9 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize, Vec<
     let mut pages = Vec::new();
     let mut damaged_pages = Vec::<(String, String)>::new();
     let mut unsupported_pages = Vec::<String>::new();
+    let mut damaged_comic_info = None;
+    // Path and archive index of each picture that is not in the book.
+    let mut left_out = Vec::<(String, usize)>::new();
     let mut total_expanded = 0_u64;
 
     for descriptor in descriptors {
@@ -106,7 +109,15 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize, Vec<
             Ok(bytes) => bytes,
             Err(ReadEntryError::Fatal(error)) => return Err(error),
             Err(ReadEntryError::Damaged(reason)) => {
-                damaged_pages.push((descriptor.path, reason));
+                if descriptor.kind == EntryKind::ComicInfo {
+                    damaged_comic_info = Some(reason);
+                } else if descriptor.kind == EntryKind::ImageCandidate
+                    && (has_image_extension(&descriptor.path)
+                        || has_other_image_extension(&descriptor.path))
+                {
+                    left_out.push((descriptor.path.clone(), descriptor.index));
+                    damaged_pages.push((descriptor.path, reason));
+                }
                 continue;
             }
         };
@@ -135,9 +146,11 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize, Vec<
                         || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
                         || bytes.starts_with(&[0xff, 0xd8]) =>
                 {
+                    left_out.push((descriptor.path.clone(), descriptor.index));
                     damaged_pages.push((descriptor.path, reason));
                 }
                 Err(_reason) if has_other_image_extension(&descriptor.path) => {
+                    left_out.push((descriptor.path.clone(), descriptor.index));
                     unsupported_pages.push(descriptor.path);
                 }
                 Err(_) => {}
@@ -148,14 +161,9 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize, Vec<
     let mut warnings = Vec::new();
     if damaged_pages.len() == 1 {
         let (path, reason) = &damaged_pages[0];
-        let reason = reason.trim().trim_end_matches('.').trim();
-        let reason = if reason.is_empty() {
-            "the data is unreadable"
-        } else {
-            reason
-        };
         warnings.push(format!(
-            "Page '{path}' was left out because it is damaged: {reason}."
+            "Page '{path}' was left out because it is damaged: {}.",
+            damage_reason(reason)
         ));
     } else if damaged_pages.len() > 1 {
         let names = damaged_pages
@@ -180,6 +188,12 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize, Vec<
             limited_name_list(&unsupported_pages)
         ));
     }
+    if let Some(reason) = damaged_comic_info {
+        warnings.push(format!(
+            "ComicInfo.xml was not used because it is damaged: {}.",
+            damage_reason(&reason)
+        ));
+    }
 
     if pages.is_empty() {
         if warnings.is_empty() {
@@ -198,7 +212,7 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize, Vec<
             .then_with(|| left.source_index.cmp(&right.source_index))
     });
 
-    let (pages, cover_page) = apply_comic_info_pages(pages, &comic_info.pages);
+    let (pages, cover_page) = apply_comic_info_pages(pages, &left_out, &comic_info.pages);
     if pages.is_empty() {
         return Err(BaegunError::bad_args(
             "ComicInfo.xml marks every CBZ image page as deleted.",
@@ -361,6 +375,15 @@ fn has_image_extension(path: &str) -> bool {
                 || extension.eq_ignore_ascii_case("jpeg")
                 || extension.eq_ignore_ascii_case("png")
         })
+}
+
+fn damage_reason(reason: &str) -> &str {
+    let reason = reason.trim().trim_end_matches('.').trim();
+    if reason.is_empty() {
+        "the data is unreadable"
+    } else {
+        reason
+    }
 }
 
 fn limited_name_list(names: &[String]) -> String {
@@ -814,10 +837,27 @@ fn parse_page_attributes(
     })
 }
 
+/// Drops the pages that ComicInfo.xml marks as deleted and finds the front
+/// cover. ComicInfo.xml counts every picture of the archive in reading order,
+/// so the pictures that were left out are counted as well.
 fn apply_comic_info_pages(
     pages: Vec<ComicPage>,
+    left_out: &[(String, usize)],
     metadata_pages: &[ComicInfoPage],
 ) -> (Vec<ComicPage>, usize) {
+    let mut pictures = pages
+        .iter()
+        .map(|page| (page.source_path.as_str(), page.source_index))
+        .chain(left_out.iter().map(|(path, index)| (path.as_str(), *index)))
+        .collect::<Vec<_>>();
+    pictures.sort_by(|left, right| {
+        natural_path_cmp(left.0, right.0).then_with(|| left.1.cmp(&right.1))
+    });
+    let numbers = pictures
+        .iter()
+        .enumerate()
+        .map(|(number, (_, source_index))| (*source_index, number))
+        .collect::<std::collections::HashMap<_, _>>();
     let deleted = metadata_pages
         .iter()
         .filter(|page| page.deleted)
@@ -829,11 +869,12 @@ fn apply_comic_info_pages(
         .map(|page| page.image_index);
     let mut retained = Vec::with_capacity(pages.len().saturating_sub(deleted.len()));
     let mut remapped_cover = None;
-    for (index, page) in pages.into_iter().enumerate() {
-        if deleted.contains(&index) {
+    for page in pages {
+        let number = numbers[&page.source_index];
+        if deleted.contains(&number) {
             continue;
         }
-        if cover_index == Some(index) {
+        if cover_index == Some(number) {
             remapped_cover = Some(retained.len());
         }
         retained.push(page);
@@ -1074,10 +1115,26 @@ mod tests {
         assert!(parsed.pages[2].front_cover);
 
         let pages = (0..3).map(dummy_page).collect();
-        let (pages, cover) = apply_comic_info_pages(pages, &parsed.pages);
+        let (pages, cover) = apply_comic_info_pages(pages, &[], &parsed.pages);
         assert_eq!(pages.len(), 2);
         assert_eq!(pages[0].bytes, vec![1]);
         assert_eq!(pages[1].bytes, vec![2]);
+        assert_eq!(cover, 1);
+    }
+
+    #[test]
+    fn comic_info_numbers_count_pictures_that_were_left_out() {
+        let xml = br#"<ComicInfo><Pages><Page Image="0"/><Page Image="1"/><Page Image="2" Type="Deleted"/><Page Image="3" Type="FrontCover"/></Pages></ComicInfo>"#;
+        let parsed = parse_comic_info(xml).expect("ComicInfo should parse");
+        let mut pages = (0..4).map(dummy_page).collect::<Vec<_>>();
+        let damaged = pages.remove(1);
+
+        let left_out = [(damaged.source_path, damaged.source_index)];
+        let (pages, cover) = apply_comic_info_pages(pages, &left_out, &parsed.pages);
+
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[0].bytes, vec![0]);
+        assert_eq!(pages[1].bytes, vec![3]);
         assert_eq!(cover, 1);
     }
 
