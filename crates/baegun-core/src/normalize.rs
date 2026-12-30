@@ -1,6 +1,6 @@
 use crate::errors::{BaegunError, Result};
 use crate::models::{
-    BookMetadata, ConvertConfig, ImageAsset, MistralOcrResponse, OcrPage, OcrTable,
+    BookExtras, BookMetadata, ConvertConfig, ImageAsset, MistralOcrResponse, OcrPage, OcrTable,
     PageProgressionDirection, RenderedBook, RenderedChapter, TableFormat,
 };
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -104,6 +104,7 @@ pub fn normalize_to_rendered_book(
         cover_image: extracted_images.cover_image,
         fixed_layout: false,
         page_progression_direction: PageProgressionDirection::LeftToRight,
+        extras: BookExtras::default(),
     })
 }
 
@@ -171,6 +172,7 @@ fn normalize_comic_to_rendered_book(
         cover_image: extracted_images.cover_image,
         fixed_layout: false,
         page_progression_direction: PageProgressionDirection::LeftToRight,
+        extras: BookExtras::default(),
     })
 }
 

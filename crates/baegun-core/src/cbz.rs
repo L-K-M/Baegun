@@ -1,7 +1,7 @@
 use crate::errors::{BaegunError, Result};
 use crate::models::{
-    BookMetadata, ConvertConfig, ImageAsset, PageProgressionDirection, RenderedBook,
-    RenderedChapter,
+    BookContributor, BookExtras, BookMetadata, BookSeries, ConvertConfig, ImageAsset,
+    PageProgressionDirection, RenderedBook, RenderedChapter,
 };
 use quick_xml::encoding::Decoder;
 use quick_xml::events::BytesStart;
@@ -57,6 +57,7 @@ struct ComicPage {
 #[derive(Debug, Default)]
 struct ComicInfo {
     metadata: BookMetadata,
+    extras: BookExtras,
     right_to_left: bool,
     pages: Vec<ComicInfoPage>,
 }
@@ -629,18 +630,140 @@ fn parse_comic_info(bytes: &[u8]) -> Result<ComicInfo> {
     let right_to_left =
         get("Manga").is_some_and(|value| value.trim().eq_ignore_ascii_case("YesAndRightToLeft"));
 
+    let mut subjects = Vec::new();
+    for key in ["Genre", "Tags"] {
+        if let Some(value) = get(key) {
+            for subject in value
+                .split([',', ';'])
+                .map(str::trim)
+                .filter(|subject| !subject.is_empty())
+            {
+                if !subjects
+                    .iter()
+                    .any(|existing: &String| existing.eq_ignore_ascii_case(subject))
+                {
+                    subjects.push(subject.to_owned());
+                }
+            }
+        }
+    }
+
+    let series = get("Series").map(|name| BookSeries {
+        name,
+        position: get("Number").filter(|value| value.parse::<f64>().is_ok()),
+        volume: get("Volume").filter(|value| value.parse::<f64>().is_ok()),
+    });
+
+    let mut contributors = Vec::new();
+    for (field, role) in [
+        ("Penciller", "ill"),
+        ("Inker", "ill"),
+        ("Colorist", "ill"),
+        ("Letterer", "ill"),
+        ("CoverArtist", "ill"),
+        ("Editor", "edt"),
+        ("Translator", "trl"),
+    ] {
+        let Some(value) = get(field) else {
+            continue;
+        };
+        for name in value
+            .split([',', ';'])
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            if !contributors
+                .iter()
+                .any(|existing: &BookContributor| existing.name == name && existing.role == role)
+            {
+                contributors.push(BookContributor {
+                    name: name.to_owned(),
+                    role,
+                });
+            }
+        }
+    }
+
+    let mut identifiers = Vec::new();
+    if let Some(gtin) = get("GTIN") {
+        let cleaned = gtin
+            .chars()
+            .filter(|character| !character.is_whitespace() && *character != '-')
+            .collect::<String>();
+        if (8..=14).contains(&cleaned.len())
+            && cleaned.chars().all(|character| character.is_ascii_digit())
+        {
+            identifiers.push(format!("urn:gtin:{cleaned}"));
+        }
+    }
+    if let Some(isbn) = get("ISBN") {
+        let cleaned = isbn
+            .chars()
+            .filter(|character| !character.is_whitespace() && *character != '-')
+            .collect::<String>();
+        if (cleaned.len() == 10 || cleaned.len() == 13)
+            && cleaned
+                .chars()
+                .all(|character| character.is_ascii_digit() || character == 'X' || character == 'x')
+        {
+            identifiers.push(format!("urn:isbn:{}", cleaned.to_ascii_uppercase()));
+        }
+    }
+
+    let source_url = get("Web").filter(|url| {
+        (url.starts_with("http://") || url.starts_with("https://"))
+            && url.len() <= 2048
+            && !url
+                .chars()
+                .any(|character| character.is_whitespace() || character.is_control())
+    });
+
     Ok(ComicInfo {
         metadata: BookMetadata {
             title: get("Title"),
             author: get("Writer"),
             language: get("LanguageISO"),
-            publisher: get("Publisher"),
+            publisher: get("Publisher").or_else(|| get("Imprint")),
             description: get("Summary"),
-            subjects: Vec::new(),
+            subjects,
+        },
+        extras: BookExtras {
+            series,
+            contributors,
+            date: comic_info_date(
+                get("Year").as_deref(),
+                get("Month").as_deref(),
+                get("Day").as_deref(),
+            ),
+            source_url,
+            identifiers,
+            page_groups: Vec::new(),
         },
         right_to_left,
         pages,
     })
+}
+
+fn comic_info_date(year: Option<&str>, month: Option<&str>, day: Option<&str>) -> Option<String> {
+    let year = year?.trim().parse::<i32>().ok()?;
+    if !(1000..=9999).contains(&year) {
+        return None;
+    }
+    let month = month
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .filter(|value| (1..=12).contains(value));
+    let Some(month) = month else {
+        return Some(format!("{year:04}"));
+    };
+    let day = day
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .filter(|value| (1..=31).contains(value));
+    if let Some(day) = day {
+        if let Some(date) = chrono::NaiveDate::from_ymd_opt(year, month, day) {
+            return Some(date.format("%Y-%m-%d").to_string());
+        }
+    }
+    Some(format!("{year:04}-{month:02}"))
 }
 
 fn resolve_xml_reference(reference: &quick_xml::events::BytesRef<'_>) -> Result<String> {
@@ -746,9 +869,14 @@ fn render_book(
 ) -> RenderedBook {
     let ComicInfo {
         metadata,
+        mut extras,
         right_to_left,
         ..
     } = comic_info;
+    extras.page_groups = pages
+        .iter()
+        .map(|page| page_group(&page.source_path))
+        .collect();
     let language = if cfg.language.trim().is_empty() || cfg.language.eq_ignore_ascii_case("en") {
         metadata.language.unwrap_or_else(|| "en".to_string())
     } else {
@@ -805,7 +933,14 @@ fn render_book(
         } else {
             PageProgressionDirection::LeftToRight
         },
+        extras,
     }
+}
+
+fn page_group(path: &str) -> String {
+    path.rsplit_once('/')
+        .map(|(directory, _)| directory.to_owned())
+        .unwrap_or_default()
 }
 
 fn render_page_xhtml(
@@ -827,10 +962,15 @@ fn render_page_xhtml(
 fn source_title(path: &Path) -> String {
     path.file_stem()
         .and_then(|value| value.to_str())
-        .map(str::trim)
+        .map(|value| {
+            value
+                .replace('_', " ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
         .filter(|value| !value.is_empty())
-        .unwrap_or("Comic")
-        .to_owned()
+        .unwrap_or_else(|| "Comic".to_string())
 }
 
 fn natural_path_cmp(left: &str, right: &str) -> Ordering {

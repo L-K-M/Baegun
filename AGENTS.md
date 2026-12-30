@@ -32,7 +32,7 @@ No Python runtime or Tk GUI remains in the main architecture.
 - The desktop queue supports per-file removal, and the progress modal includes a cancel button that stops after the current in-flight file.
 - EPUB output marks the first extracted image from the first PDF page as the cover image.
 - EPUB metadata is resolved from explicit config, cover/title-page OCR text, PDF metadata, and best-effort Mistral LLM generation from OCR content when needed.
-- CBZ metadata is parsed locally from one bounded root `ComicInfo.xml`; explicit config wins. Deleted page records are filtered, and only `Manga=YesAndRightToLeft` enables RTL.
+- CBZ metadata is parsed locally from one bounded root `ComicInfo.xml`; explicit config wins. It maps series/number/volume, date, genres/tags, credit roles, publisher/imprint, GTIN/ISBN, and web source; deleted page records are filtered, and only `Manga=YesAndRightToLeft` enables RTL. Folder paths become nested toc groups while page-list stays flat.
 - Desktop validation resolves `epubcheck` from `PATH`, bundled resources, common Homebrew/MacPorts locations, or `EPUBCHECK_BIN`.
 
 ## Quality Gates

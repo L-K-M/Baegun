@@ -104,19 +104,20 @@ fn container_xml() -> &'static str {
 }
 
 fn build_nav_xhtml(book: &RenderedBook) -> String {
-    let mut items = String::new();
+    let mut page_items = String::new();
     for chapter in &book.chapters {
-        items.push_str(&format!(
+        page_items.push_str(&format!(
             "      <li><a href=\"text/{}\">{}</a></li>\n",
             chapter.file_name,
             xml_escape(&chapter.title)
         ));
     }
+    let toc_items = build_toc_items(book);
 
     let page_list = if book.fixed_layout {
         format!(
             "    <nav epub:type=\"page-list\" id=\"page-list\">\n      <h2>Pages</h2>\n      <ol>\n{}      </ol>\n    </nav>\n",
-            items
+            page_items
         )
     } else {
         String::new()
@@ -125,9 +126,62 @@ fn build_nav_xhtml(book: &RenderedBook) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"{}\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <title>Contents</title>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"styles/book.css\" />\n  </head>\n  <body>\n    <nav epub:type=\"toc\" id=\"toc\">\n      <h1>Contents</h1>\n      <ol>\n{}      </ol>\n    </nav>\n{}  </body>\n</html>\n",
         xml_escape(&book.language),
-        items,
+        toc_items,
         page_list,
     )
+}
+
+fn build_toc_items(book: &RenderedBook) -> String {
+    let mut items = String::new();
+    let mut index = 0;
+    while index < book.chapters.len() {
+        let group = book
+            .extras
+            .page_groups
+            .get(index)
+            .map(String::as_str)
+            .unwrap_or("");
+        if group.is_empty() {
+            let chapter = &book.chapters[index];
+            items.push_str(&format!(
+                "      <li><a href=\"text/{}\">{}</a></li>\n",
+                chapter.file_name,
+                xml_escape(&chapter.title)
+            ));
+            index += 1;
+            continue;
+        }
+
+        let start = index;
+        let mut end = index + 1;
+        while end < book.chapters.len()
+            && book
+                .extras
+                .page_groups
+                .get(end)
+                .map(String::as_str)
+                .unwrap_or("")
+                == group
+        {
+            end += 1;
+        }
+        let first = &book.chapters[start];
+        items.push_str(&format!(
+            "      <li><a href=\"text/{}\">{}</a>\n        <ol>\n",
+            first.file_name,
+            xml_escape(group)
+        ));
+        for chapter in &book.chapters[start..end] {
+            items.push_str(&format!(
+                "          <li><a href=\"text/{}\">{}</a></li>\n",
+                chapter.file_name,
+                xml_escape(&chapter.title)
+            ));
+        }
+        items.push_str("        </ol>\n      </li>\n");
+        index = end;
+    }
+    items
 }
 
 fn build_cover_xhtml(book: &RenderedBook, cover_image: &str) -> String {
@@ -176,52 +230,98 @@ fn build_content_opf(book: &RenderedBook) -> String {
         ));
     }
 
-    let author_meta = book
-        .author
-        .as_ref()
-        .map(|author| format!("    <dc:creator>{}</dc:creator>\n", xml_escape(author)))
-        .unwrap_or_default();
-    let publisher_meta = book
-        .publisher
-        .as_ref()
-        .map(|publisher| {
-            format!(
-                "    <dc:publisher>{}</dc:publisher>\n",
-                xml_escape(publisher)
-            )
-        })
-        .unwrap_or_default();
-    let description_meta = book
-        .description
-        .as_ref()
-        .map(|description| {
-            format!(
-                "    <dc:description>{}</dc:description>\n",
-                xml_escape(description)
-            )
-        })
-        .unwrap_or_default();
-    let subject_meta = book
-        .subjects
-        .iter()
-        .map(|subject| format!("    <dc:subject>{}</dc:subject>\n", xml_escape(subject)))
-        .collect::<String>();
+    let mut metadata = String::new();
+    metadata.push_str(&format!(
+        "    <dc:identifier id=\"bookid\">urn:sha256:{}</dc:identifier>\n",
+        xml_escape(&book.source_hash)
+    ));
+    metadata.push_str(&format!(
+        "    <dc:title>{}</dc:title>\n",
+        xml_escape(&book.title)
+    ));
+    if let Some(author) = book.author.as_ref() {
+        metadata.push_str(&format!(
+            "    <dc:creator>{}</dc:creator>\n",
+            xml_escape(author)
+        ));
+    }
+    metadata.push_str(&format!(
+        "    <dc:language>{}</dc:language>\n",
+        xml_escape(&book.language)
+    ));
+    if let Some(publisher) = book.publisher.as_ref() {
+        metadata.push_str(&format!(
+            "    <dc:publisher>{}</dc:publisher>\n",
+            xml_escape(publisher)
+        ));
+    }
+    if let Some(description) = book.description.as_ref() {
+        metadata.push_str(&format!(
+            "    <dc:description>{}</dc:description>\n",
+            xml_escape(description)
+        ));
+    }
+    for subject in &book.subjects {
+        metadata.push_str(&format!(
+            "    <dc:subject>{}</dc:subject>\n",
+            xml_escape(subject)
+        ));
+    }
+    if let Some(date) = book.extras.date.as_ref() {
+        metadata.push_str(&format!("    <dc:date>{}</dc:date>\n", xml_escape(date)));
+    }
+    if let Some(series) = book.extras.series.as_ref() {
+        metadata.push_str(&format!(
+            "    <meta property=\"belongs-to-collection\" id=\"series\">{}</meta>\n    <meta refines=\"#series\" property=\"collection-type\">series</meta>\n",
+            xml_escape(&series.name)
+        ));
+        if let Some(position) = series.position.as_ref() {
+            metadata.push_str(&format!(
+                "    <meta refines=\"#series\" property=\"group-position\">{}</meta>\n",
+                xml_escape(position)
+            ));
+        }
+        if let Some(volume) = series.volume.as_ref() {
+            metadata.push_str(&format!(
+                "    <meta property=\"schema:volumeNumber\">{}</meta>\n",
+                xml_escape(volume)
+            ));
+        }
+    }
+    for (index, contributor) in book.extras.contributors.iter().enumerate() {
+        let id = format!("contributor-{}", index + 1);
+        metadata.push_str(&format!(
+            "    <dc:contributor id=\"{id}\">{}</dc:contributor>\n    <meta refines=\"#{id}\" property=\"role\" scheme=\"marc:relators\">{}</meta>\n",
+            xml_escape(&contributor.name),
+            xml_escape(contributor.role)
+        ));
+    }
+    for identifier in &book.extras.identifiers {
+        metadata.push_str(&format!(
+            "    <dc:identifier>{}</dc:identifier>\n",
+            xml_escape(identifier)
+        ));
+    }
+    if let Some(source_url) = book.extras.source_url.as_ref() {
+        metadata.push_str(&format!(
+            "    <dc:source>{}</dc:source>\n",
+            xml_escape(source_url)
+        ));
+    }
 
     // EPUB 3 requires exactly one `dcterms:modified` last-modified property in the
     // package metadata; omitting it makes the package invalid (epubcheck RSC-005).
-    let modified_meta = format!(
+    metadata.push_str(&format!(
         "    <meta property=\"dcterms:modified\">{}</meta>\n",
         current_utc_timestamp()
-    );
-    let rendition_meta = if book.fixed_layout {
-        String::from(
+    ));
+    if book.fixed_layout {
+        metadata.push_str(
             "    <meta property=\"rendition:layout\">pre-paginated</meta>\n    <meta property=\"rendition:orientation\">auto</meta>\n    <meta property=\"rendition:spread\">none</meta>\n",
-        )
-    } else {
-        String::new()
-    };
+        );
+    }
     let package_prefix = if book.fixed_layout {
-        " prefix=\"rendition: http://www.idpf.org/vocab/rendition/#\""
+        " prefix=\"rendition: http://www.idpf.org/vocab/rendition/# schema: http://schema.org/\""
     } else {
         ""
     };
@@ -235,17 +335,9 @@ fn build_content_opf(book: &RenderedBook) -> String {
     };
 
     format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<package xmlns=\"http://www.idpf.org/2007/opf\" unique-identifier=\"bookid\" version=\"3.0\"{}>\n  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n    <dc:identifier id=\"bookid\">urn:sha256:{}</dc:identifier>\n    <dc:title>{}</dc:title>\n{}    <dc:language>{}</dc:language>\n{}{}{}{}{}  </metadata>\n  <manifest>\n{}  </manifest>\n  <spine{}>\n{}  </spine>\n</package>\n",
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<package xmlns=\"http://www.idpf.org/2007/opf\" unique-identifier=\"bookid\" version=\"3.0\"{}>\n  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n{}  </metadata>\n  <manifest>\n{}  </manifest>\n  <spine{}>\n{}  </spine>\n</package>\n",
         package_prefix,
-        xml_escape(&book.source_hash),
-        xml_escape(&book.title),
-        author_meta,
-        xml_escape(&book.language),
-        publisher_meta,
-        description_meta,
-        subject_meta,
-        modified_meta,
-        rendition_meta,
+        metadata,
         manifest,
         spine_direction,
         spine,
@@ -390,6 +482,7 @@ mod tests {
             cover_image: None,
             fixed_layout: false,
             page_progression_direction: PageProgressionDirection::LeftToRight,
+            extras: Default::default(),
         }
     }
 
