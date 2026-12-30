@@ -422,8 +422,8 @@ fn collect_image_captions(markdown: &str) -> HashMap<String, String> {
     let Ok(image_line_re) = Regex::new(r"^\s*!\[[^\]]*\]\(([^)]+)\)\s*$") else {
         return HashMap::new();
     };
-    let Ok(caption_re) = Regex::new(
-        r"(?i)^(fig(?:ure)?\.?|plate|illustration|diagram|chart|map|photo(?:graph)?|abbildung|bild|figura|figur|afbeelding|figuur)\b",
+    let Ok(caption_label_re) = Regex::new(
+        r"(?i)^(fig(?:ure)?\.?|plate|illustration|diagram|chart|map|photo(?:graph)?|abbildung|bild|figura|figur|afbeelding|figuur)(?:\s+([A-Za-z0-9]+(?:[.\-][A-Za-z0-9]+)*))?",
     ) else {
         return HashMap::new();
     };
@@ -451,22 +451,15 @@ fn collect_image_captions(markdown: &str) -> HashMap<String, String> {
             break;
         }
         let caption_start = lines[cursor].trim();
-        if !caption_re.is_match(caption_start) {
+        let Some(label_captures) = caption_label_re.captures(caption_start) else {
             index += 1;
             continue;
-        }
-        let mut caption = String::new();
+        };
+        let label = caption_label_text(&label_captures);
         while cursor < lines.len() && !lines[cursor].trim().is_empty() {
-            let part = lines[cursor].trim().trim_matches(['*', '_']).trim();
-            if !part.is_empty() {
-                if !caption.is_empty() {
-                    caption.push(' ');
-                }
-                caption.push_str(part);
-            }
             cursor += 1;
         }
-        let cleaned = clean_markdown_alt_text(&caption);
+        let cleaned = clean_markdown_alt_text(&label);
         if !cleaned.is_empty() {
             captions.insert(target, cleaned);
         }
@@ -475,10 +468,23 @@ fn collect_image_captions(markdown: &str) -> HashMap<String, String> {
     captions
 }
 
+fn caption_label_text(captures: &regex::Captures<'_>) -> String {
+    let mut label = captures
+        .get(1)
+        .map(|value| value.as_str().trim().to_owned())
+        .unwrap_or_default();
+    if let Some(number) = captures.get(2) {
+        let number = number.as_str().trim().trim_end_matches(['.', '-']);
+        if !number.is_empty() {
+            label.push(' ');
+            label.push_str(number);
+        }
+    }
+    label
+}
+
 fn clean_markdown_alt_text(text: &str) -> String {
-    let flattened = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let cleaned = flattened.replace(['[', ']'], " ").replace('\n', " ");
-    cleaned
+    text.replace(['[', ']'], " ")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -1027,19 +1033,21 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
-    fn image_captions_become_alt_text_and_uncaptioned_filenames_become_empty() {
+    fn image_captions_become_label_alt_text_and_uncaptioned_filenames_become_empty() {
         let markdown = concat!(
             "![img-0.jpeg](../images/img-0.jpeg)\n\n",
             "Figure 1: Vibration of three fences over one day.\n\n",
             "![img-1.jpeg](../images/img-1.jpeg)\n\n",
-            "A verse line without a caption."
+            "A verse line without a caption.\n\n",
+            "![img-2.jpeg](../images/img-2.jpeg)\n\n",
+            "Abbildung 2 Die Brücke über den Fluss."
         );
         let described = apply_image_descriptions(markdown.to_string());
-        assert!(described.contains(
-            "![Figure 1: Vibration of three fences over one day.](../images/img-0.jpeg)"
-        ));
+        assert!(described.contains("![Figure 1](../images/img-0.jpeg)"));
         assert!(described.contains("![](../images/img-1.jpeg)"));
+        assert!(described.contains("![Abbildung 2](../images/img-2.jpeg)"));
         assert!(!described.contains("![img-0.jpeg]"));
+        assert!(!described.contains("![Figure 1:"));
     }
 
     #[test]
@@ -1060,7 +1068,7 @@ mod tests {
         );
         let described = apply_image_descriptions(markdown.to_string());
         let rendered = render_markdown_to_html(&described);
-        assert!(rendered.contains("alt=\"Figure 2: Error over speed.\""));
+        assert!(rendered.contains("alt=\"Figure 2\""));
     }
 
     #[test]
