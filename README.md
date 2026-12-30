@@ -10,7 +10,7 @@ Baegun is a Rust PDF/CBZ to EPUB converter with two frontends that share the sam
 
 **Latest release:** v<!-- version -->1.5.0<!-- /version --> · [Download](https://github.com/L-K-M/Baegun/releases/latest)
 
-PDF conversion uses Mistral OCR to extract structured markdown, images, and tables, then builds chapterized EPUB3 output. The first extracted image from the first PDF page is marked as the EPUB cover image. PDF EPUB metadata is populated from explicit settings, cover/title-page OCR text, PDF metadata, and best-effort Mistral LLM generation from OCR content when needed.
+PDF conversion uses Mistral OCR to extract structured markdown, images, and tables, then builds chapterized EPUB3 output. In PDF comic mode, a scanned PDF whose pages are each one full-page embedded JPEG or Flate RGB/gray image is converted locally without uploading it or requiring an API key; other comic PDFs use OCR. The first extracted image from the first PDF page is marked as the EPUB cover image. PDF EPUB metadata is populated from explicit settings, cover/title-page OCR text, PDF metadata, and best-effort Mistral LLM generation from OCR content when needed.
 
 CBZ conversion is fully local and does not require a Mistral API key. JPEG and PNG pages are byte-sniffed, fully decoded under pixel/allocation limits, naturally sorted (including nested paths and numeric names), and packaged as a fixed-layout EPUB with one viewport-sized XHTML spine item per image. `ComicInfo.xml` supplies title, writer, publisher, summary, language, deleted-page filtering, right-to-left reading direction, and front-cover selection when present; explicit metadata options take precedence. Only `Manga=YesAndRightToLeft` enables RTL. Source archive paths never become EPUB paths, and the EPUB identifier hashes the complete source archive.
 
@@ -112,7 +112,7 @@ CBZ archives are read in place without extraction. Baegun rejects encrypted entr
 - Open `Settings...` to set your Mistral API key and conversion toggles (`Include images`, `PDF comic mode`, `Run epubcheck`). The API key is required only while pending PDFs exist.
 - Desktop PDF conversions store OCR cache files in the operating system's app cache directory. CBZ conversion is local and emits no OCR/cache progress stage.
 - When `Run epubcheck` is enabled, the desktop app resolves `epubcheck` from `PATH`, bundled resources, common Homebrew/MacPorts locations, or `EPUBCHECK_BIN`.
-- `PDF comic mode` emits one image-first EPUB chapter per PDF page using OCR image payloads. CBZ always emits fixed-layout image pages.
+- `PDF comic mode` first checks the PDF locally: when every page is a single full-page embedded JPEG (`DCTDecode`) or 8-bit RGB/gray `FlateDecode` image, it builds a fixed-layout EPUB with no upload, OCR cache or API key. Pages with panels, rotation, legacy/unsupported filters, masks or partial-page images fall back to the existing OCR comic mode, which emits one image-first chapter per OCR page.
 - The queue supports per-file removal, and the conversion progress modal supports canceling the remaining queue after the current file finishes.
 - Desktop completion and cancellation summaries count only files included in the current run, not results retained from earlier runs.
 

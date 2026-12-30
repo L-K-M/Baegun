@@ -17,7 +17,7 @@ No Python runtime or Tk GUI remains in the main architecture.
 
 ## Notes
 
-- PDF content is uploaded to Mistral OCR when cache is missed.
+- PDF content is uploaded to Mistral OCR when cache is missed, except PDF comic mode with a single full-page embedded JPEG (`DCTDecode`) or 8-bit RGB/gray `FlateDecode` image on every page, which is converted locally without upload, cache, or API key.
 - CBZ content is converted locally without Mistral, OCR, extraction, or cache use.
 - OCR payloads are cached under `.baegun-cache` by default.
 - Use `--no-cache` for sensitive documents.
@@ -75,6 +75,11 @@ PDF
  -> optional epubcheck validation of temporary EPUB
  -> atomic destination publication
 
+PDF --comic (local scan path)
+ -> lopdf page tree/resources/content matrix check
+ -> full-page embedded DCTDecode JPEG or FlateDecode 8-bit RGB/gray image per page
+ -> fixed-layout EPUB shared with CBZ; otherwise fall back to OCR comic mode
+
 CBZ
  -> extension/signature validation
  -> bounded in-place ZIP inspection and CRC-checked reads
@@ -125,6 +130,7 @@ Key modules:
 - `metadata.rs`: PDF metadata extraction + metadata merge + optional LLM enrichment
 - `cache.rs`: `.baegun-cache` SHA256-keyed OCR payload cache
 - `cbz.rs`: safe local CBZ inspection, ComicInfo parsing, image validation/order, and fixed-layout rendering
+- `pdf_comic.rs`: local extraction of full-page images from scanned PDF comic mode
 - `normalize.rs`: placeholder replacement, chapterization, XHTML rendering
 - `epub.rs`: EPUB packaging (zip + `content.opf` + `nav.xhtml`)
 - `validate.rs`: optional `epubcheck` execution
