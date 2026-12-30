@@ -469,7 +469,7 @@ fn cbz_maps_series_credits_dates_and_folder_navigation() {
         &[
             (
                 "ComicInfo.xml",
-                br#"<ComicInfo><Title>Haruko</Title><Series>Haruko Stories</Series><Number>2</Number><Volume>1</Volume><Year>2012</Year><Month>4</Month><Writer>Yoshitoki Oima</Writer><Penciller>Artist Name</Penciller><Genre>Drama, School</Genre><Tags>Comedy</Tags><ISBN>978-1-234-56789-0</ISBN><Web>https://example.com/haruko</Web><LanguageISO>ja</LanguageISO><Manga>YesAndRightToLeft</Manga></ComicInfo>"#,
+                br#"<ComicInfo><Title>Haruko</Title><Series>Haruko Stories</Series><Number>2</Number><Volume>1</Volume><Year>2012</Year><Month>4</Month><Writer>Yoshitoki Oima</Writer><Penciller>Artist Name</Penciller><Colorist>Colour Artist</Colorist><Genre>Drama, School</Genre><Tags>Comedy</Tags><ISBN>978-1-234-56789-0</ISBN><Web>https://example.com/haruko</Web><LanguageISO>ja</LanguageISO><Manga>YesAndRightToLeft</Manga></ComicInfo>"#,
             ),
             ("Chapter 1/01.png", &page_one),
             ("Chapter 1/02.png", &page_two),
@@ -496,6 +496,10 @@ fn cbz_maps_series_credits_dates_and_folder_navigation() {
     assert!(opf.contains("<dc:contributor id=\"contributor-1\">Artist Name</dc:contributor>"));
     assert!(opf.contains(
         "<meta refines=\"#contributor-1\" property=\"role\" scheme=\"marc:relators\">ill</meta>"
+    ));
+    assert!(opf.contains("<dc:contributor id=\"contributor-2\">Colour Artist</dc:contributor>"));
+    assert!(opf.contains(
+        "<meta refines=\"#contributor-2\" property=\"role\" scheme=\"marc:relators\">clr</meta>"
     ));
     assert!(opf.contains("<dc:identifier>urn:isbn:9781234567890</dc:identifier>"));
     assert!(opf.contains("<dc:source>https://example.com/haruko</dc:source>"));

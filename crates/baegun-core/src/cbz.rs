@@ -658,7 +658,7 @@ fn parse_comic_info(bytes: &[u8]) -> Result<ComicInfo> {
     for (field, role) in [
         ("Penciller", "ill"),
         ("Inker", "ill"),
-        ("Colorist", "ill"),
+        ("Colorist", "clr"),
         ("Letterer", "ill"),
         ("CoverArtist", "ill"),
         ("Editor", "edt"),
