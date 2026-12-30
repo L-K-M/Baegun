@@ -46,10 +46,10 @@ pub(crate) fn looks_like_html(content_type: Option<&str>, body: &str) -> bool {
     }) {
         return true;
     }
-    let prefix = body.trim_start();
-    let prefix = &prefix[..prefix.len().min(512)];
-    let lower = prefix.to_ascii_lowercase();
-    prefix.starts_with('<')
+    let trimmed = body.trim_start();
+    let prefix_bytes = &trimmed.as_bytes()[..trimmed.len().min(512)];
+    let lower = String::from_utf8_lossy(prefix_bytes).to_ascii_lowercase();
+    trimmed.starts_with('<')
         && ["<!doctype", "<html", "<head", "<body", "<title", "<h1"]
             .iter()
             .any(|marker| lower.contains(marker))
@@ -211,6 +211,18 @@ mod tests {
             None,
             "{\"message\":\"<html> not a page\"}"
         ));
+    }
+
+    #[test]
+    fn detects_html_with_multibyte_text_at_the_prefix_boundary() {
+        for filler in ["ن", "日", "ü", "a"] {
+            for padding in 490..=530 {
+                let html = format!("<html>{}{}", "a".repeat(padding), filler.repeat(200));
+                assert!(looks_like_html(None, &html));
+                let plain = format!("{}{}", " ".repeat(padding), filler.repeat(200));
+                assert!(!looks_like_html(None, &plain));
+            }
+        }
     }
 
     #[test]

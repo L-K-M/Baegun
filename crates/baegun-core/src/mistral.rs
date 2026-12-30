@@ -203,6 +203,7 @@ fn perform_ocr_with_retries(
     let mut attempt = 0_u32;
     let max_attempts = 4_u32;
     let mut sleep_duration = Duration::from_millis(800);
+    let mut cut_retried = false;
 
     loop {
         attempt += 1;
@@ -224,15 +225,16 @@ fn perform_ocr_with_retries(
                 let body = match resp.text() {
                     Ok(body) => body,
                     Err(_) => {
-                        if attempt < max_attempts {
+                        if !cut_retried {
+                            cut_retried = true;
                             thread::sleep(sleep_duration);
                             sleep_duration = sleep_duration.saturating_mul(2);
                             continue;
                         }
-                        return Err(BaegunError::api(format!(
-                            "The connection to the online service broke while receiving the OCR answer (attempt {} of {}). The service may have charged for the request; check your connection and try again.",
-                            attempt, max_attempts
-                        )));
+                        return Err(BaegunError::api(
+                            "The connection to the online service broke while receiving the OCR answer. A second request was made and it also broke off; the service may have charged for both requests. Check your connection and try again."
+                                .to_string(),
+                        ));
                     }
                 };
 
@@ -277,6 +279,11 @@ fn perform_ocr_with_retries(
                 if is_retryable_status(status) {
                     message.push_str(&format!(" Gave up after {} attempts.", attempt));
                 }
+                if cut_retried {
+                    message.push_str(
+                        " A previous request also broke off while receiving the answer and may have been charged.",
+                    );
+                }
                 return Err(BaegunError::api(message));
             }
             Err(error) => {
@@ -286,9 +293,13 @@ fn perform_ocr_with_retries(
                     continue;
                 }
 
-                return Err(BaegunError::api(service::network_error_message(
-                    "OCR", &error,
-                )));
+                let mut message = service::network_error_message("OCR", &error);
+                if cut_retried {
+                    message.push_str(
+                        " A previous request also broke off while receiving the answer and may have been charged.",
+                    );
+                }
+                return Err(BaegunError::api(message));
             }
         }
     }
