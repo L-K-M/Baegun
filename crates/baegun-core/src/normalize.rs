@@ -1,11 +1,12 @@
 use crate::errors::{BaegunError, Result};
+use crate::math::render_math;
 use crate::models::{
     BookMetadata, ConvertConfig, ImageAsset, MistralOcrResponse, OcrPage, OcrTable,
     PageProgressionDirection, RenderedBook, RenderedChapter, TableFormat,
 };
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use pulldown_cmark::{html, Options, Parser};
+use pulldown_cmark::{html, CowStr, Event, Options, Parser};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -649,8 +650,13 @@ fn render_markdown_to_html(markdown: &str) -> String {
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_FOOTNOTES);
     options.insert(Options::ENABLE_TASKLISTS);
+    options.insert(Options::ENABLE_MATH);
 
-    let parser = Parser::new_ext(markdown, options);
+    let parser = Parser::new_ext(markdown, options).map(|event| match event {
+        Event::InlineMath(tex) => Event::InlineHtml(CowStr::from(render_math(&tex, false))),
+        Event::DisplayMath(tex) => Event::InlineHtml(CowStr::from(render_math(&tex, true))),
+        other => other,
+    });
     let mut html_output = String::new();
     html::push_html(&mut html_output, parser);
 
@@ -1013,6 +1019,18 @@ mod tests {
         assert!(rendered.contains("<br />"));
         assert!(rendered.contains("<img src=\"a.png\" />"));
         assert!(!rendered.contains("<br>"));
+    }
+
+    #[test]
+    fn renders_scripts_and_formulas_without_raw_tex() {
+        let rendered = render_markdown_to_html(
+            "The area is 20 m$^{2}$ and $f_0 = \\frac{c}{2L}$ with $v < 60$.",
+        );
+        assert!(rendered.contains("m<sup>2</sup>"));
+        assert!(rendered.contains("<math "));
+        assert!(rendered.contains("<mfrac>"));
+        assert!(!rendered.contains("$"));
+        assert!(!rendered.contains("<mi>frac</mi>"));
     }
 
     #[test]

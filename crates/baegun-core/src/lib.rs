@@ -2,6 +2,7 @@ mod cache;
 mod cbz;
 mod epub;
 mod errors;
+mod math;
 mod metadata;
 mod mistral;
 mod models;
