@@ -165,8 +165,8 @@ fn infer_ocr_cover_metadata(
     let lines = cover_candidate_lines(ocr_payload);
     let raw_title = infer_cover_title(&lines);
     let author = infer_cover_author(&lines, raw_title.as_deref())
-        .map(|author| normalize_shouting_text(&author));
-    let mut title = raw_title.map(|title| normalize_shouting_text(&title));
+        .map(|author| normalize_shouting_author(&author));
+    let mut title = raw_title.map(|title| normalize_shouting_title(&title));
     let is_letter = lines.iter().any(|line| is_salutation_line(&line.text))
         && lines
             .iter()
@@ -179,7 +179,7 @@ fn infer_ocr_cover_metadata(
 
     if is_letter || title_is_author {
         title = infer_letter_subject(&lines)
-            .map(|subject| normalize_shouting_text(&subject))
+            .map(|subject| normalize_shouting_title(&subject))
             .or_else(|| source_stem.map(str::to_owned));
     }
 
@@ -190,14 +190,27 @@ fn infer_ocr_cover_metadata(
     }
 }
 
-const TITLE_SMALL_WORDS: [&str; 21] = [
-    "a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "into", "nor", "of", "on",
-    "or", "per", "the", "to", "und", "via", "von",
+const TITLE_SMALL_WORDS: &[&str] = &[
+    // English function words already used for title casing.
+    "a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "into", "nor", "of", "on", "or",
+    "per", "the", "to", "und", "via", "von",
+    // German, French, Italian and Spanish articles, conjunctions and prepositions.
+    "der", "die", "das", "des", "dem", "den", "ein", "eine", "oder", "zu", "im", "am", "le", "la",
+    "les", "de", "du", "et", "un", "une", "il", "lo", "gli", "di", "del", "della", "e", "el",
+    "los", "las", "y", "una",
 ];
 
-/// Converts an all-caps cover line with at least two words to title case while
-/// keeping short acronyms such as DNS, FBI, TV and USA intact.
-fn normalize_shouting_text(value: &str) -> String {
+const TITLE_ACRONYMS: &[&str] = &[
+    "USA", "UK", "EU", "UN", "UNO", "FBI", "CIA", "NASA", "NATO", "DNA", "AIDS", "UNESCO", "USSR",
+    "DDR", "BRD", "UFO",
+];
+
+/// Converts an all-caps title or cover line to title case. Words stay in
+/// capitals only when they have no vowel (BBC, DNS, TV), are correctly written
+/// Roman numerals (II, XIV), or are on the short well-known list (USA, FBI).
+/// Small words stay capitalised at the start and end of a title and are
+/// lowercased inside it.
+fn normalize_shouting_title(value: &str) -> String {
     let has_letters = value.chars().any(|character| character.is_alphabetic());
     let has_lowercase = value.chars().any(|character| character.is_lowercase());
     if !has_letters || has_lowercase {
@@ -205,22 +218,15 @@ fn normalize_shouting_text(value: &str) -> String {
     }
 
     let words = value.split_whitespace().collect::<Vec<_>>();
-    if words.len() < 2 {
-        return value.to_owned();
-    }
-
     let normalized = words
         .iter()
         .enumerate()
         .map(|(index, word)| {
             let core = word.trim_matches(|character: char| !character.is_alphanumeric());
-            let lower = core.to_lowercase();
-            let is_acronym = core.chars().count() <= 3
-                && !TITLE_SMALL_WORDS.contains(&lower.as_str())
-                && core.chars().any(|character| character.is_uppercase());
-            if is_acronym {
+            if is_title_acronym(core) || is_roman_numeral_word(core) {
                 return (*word).to_owned();
             }
+            let lower = core.to_lowercase();
             if index > 0 && index + 1 < words.len() && TITLE_SMALL_WORDS.contains(&lower.as_str()) {
                 return word.to_lowercase();
             }
@@ -228,6 +234,141 @@ fn normalize_shouting_text(value: &str) -> String {
         })
         .collect::<Vec<_>>();
     normalized.join(" ")
+}
+
+/// Converts an all-caps personal name to title case. Names never keep a word
+/// in capitals except initials (J., J.R.R.) and Roman numerals (VIII).
+fn normalize_shouting_author(value: &str) -> String {
+    let has_letters = value.chars().any(|character| character.is_alphabetic());
+    let has_lowercase = value.chars().any(|character| character.is_lowercase());
+    if !has_letters || has_lowercase {
+        return value.to_owned();
+    }
+
+    value
+        .split_whitespace()
+        .map(|word| {
+            let core = word.trim_matches(|character: char| !character.is_alphanumeric());
+            if is_initial_word(core) || is_roman_numeral_word(core) {
+                return word.to_owned();
+            }
+            capitalize_word(word)
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn is_title_acronym(core: &str) -> bool {
+    if core.is_empty() || !core.chars().all(char::is_alphabetic) {
+        return false;
+    }
+    let upper = core.to_uppercase();
+    if TITLE_ACRONYMS.contains(&upper.as_str()) {
+        return true;
+    }
+    core.chars().count() >= 2 && !has_vowel(core)
+}
+
+fn has_vowel(core: &str) -> bool {
+    // Treat Y as a vowel so ordinary words such as MY, SKY and WHY are title-cased.
+    core.chars().any(|character| {
+        character
+            .to_lowercase()
+            .any(|lower| matches!(lower, 'a' | 'e' | 'i' | 'o' | 'u' | 'y'))
+    })
+}
+
+fn is_initial_word(core: &str) -> bool {
+    let letters = core
+        .chars()
+        .filter(|character| character.is_alphabetic())
+        .count();
+    if letters == 1 && core.chars().all(char::is_alphabetic) {
+        return true;
+    }
+    core.contains('.')
+        && core
+            .split('.')
+            .filter(|part| !part.is_empty())
+            .all(|part| part.chars().count() == 1 && part.chars().all(char::is_alphabetic))
+}
+
+/// Accepts canonical Roman numerals with a strict pattern and excludes short
+/// English words that would otherwise look like numerals (MIX, DIM, LID, MILD).
+fn is_roman_numeral_word(core: &str) -> bool {
+    let upper = core.to_uppercase();
+    if upper.chars().count() < 2
+        || !upper
+            .chars()
+            .all(|character| matches!(character, 'M' | 'D' | 'C' | 'L' | 'X' | 'V' | 'I'))
+        || matches!(upper.as_str(), "MIX" | "DIM" | "LID" | "MILD")
+    {
+        return false;
+    }
+
+    let mut rest = upper.as_str();
+    for _ in 0..3 {
+        match rest.strip_prefix('M') {
+            Some(next) => rest = next,
+            None => break,
+        }
+    }
+    if rest.starts_with('M') {
+        return false;
+    }
+
+    if rest.starts_with("CM") || rest.starts_with("CD") {
+        rest = &rest[2..];
+    } else {
+        if let Some(next) = rest.strip_prefix('D') {
+            rest = next;
+        }
+        for _ in 0..3 {
+            match rest.strip_prefix('C') {
+                Some(next) => rest = next,
+                None => break,
+            }
+        }
+        if rest.starts_with('C') {
+            return false;
+        }
+    }
+
+    if rest.starts_with("XC") || rest.starts_with("XL") {
+        rest = &rest[2..];
+    } else {
+        if let Some(next) = rest.strip_prefix('L') {
+            rest = next;
+        }
+        for _ in 0..3 {
+            match rest.strip_prefix('X') {
+                Some(next) => rest = next,
+                None => break,
+            }
+        }
+        if rest.starts_with('X') {
+            return false;
+        }
+    }
+
+    if rest.starts_with("IX") || rest.starts_with("IV") {
+        rest = &rest[2..];
+    } else {
+        if let Some(next) = rest.strip_prefix('V') {
+            rest = next;
+        }
+        for _ in 0..3 {
+            match rest.strip_prefix('I') {
+                Some(next) => rest = next,
+                None => break,
+            }
+        }
+        if rest.starts_with('I') {
+            return false;
+        }
+    }
+
+    rest.is_empty()
 }
 
 fn capitalize_word(word: &str) -> String {
@@ -719,7 +860,19 @@ fn is_junk_pdf_title(value: &str) -> bool {
         return true;
     }
     let lower = trimmed.to_lowercase();
-    const PLACEHOLDER_TITLES: [&str; 19] = [
+    const PLACEHOLDER_TITLE_PREFIXES: [&str; 3] = [
+        "microsoft word - ",
+        "microsoft powerpoint - ",
+        "microsoft excel - ",
+    ];
+    if PLACEHOLDER_TITLE_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+    {
+        return true;
+    }
+
+    const PLACEHOLDER_TITLES: [&str; 14] = [
         "untitled",
         "untitled document",
         "unknown",
@@ -728,22 +881,22 @@ fn is_junk_pdf_title(value: &str) -> bool {
         "title",
         "book",
         "document",
+        "doc",
         "scan",
         "cover",
         "page",
-        "document1",
-        "doc1",
-        "book1",
         "template",
         "new document",
-        "microsoft word - ",
-        "microsoft powerpoint - ",
-        "microsoft excel - ",
     ];
-    if PLACEHOLDER_TITLES
-        .iter()
-        .any(|placeholder| lower == *placeholder || lower.starts_with(placeholder))
-    {
+    if PLACEHOLDER_TITLES.iter().any(|placeholder| {
+        let Some(rest) = lower.strip_prefix(placeholder) else {
+            return false;
+        };
+        let numbered = rest.trim_start_matches([' ', '-', '_']);
+        rest.is_empty()
+            || (!numbered.is_empty()
+                && numbered.chars().all(|character| character.is_ascii_digit()))
+    }) {
         return true;
     }
 
@@ -981,7 +1134,8 @@ fn xml_unescape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_pdf_string, extract_pdf_metadata, infer_ocr_cover_metadata, resolve_book_metadata,
+        decode_pdf_string, extract_pdf_metadata, infer_ocr_cover_metadata,
+        normalize_shouting_author, normalize_shouting_title, resolve_book_metadata,
     };
     use crate::models::{ConvertConfig, MistralOcrResponse, OcrPage, TableFormat};
     use std::path::PathBuf;
@@ -1024,6 +1178,55 @@ endobj
 << /Title (Untitled) >>
 "#;
         assert_eq!(extract_pdf_metadata(placeholder).title, None);
+    }
+
+    #[test]
+    fn keeps_real_pdf_titles_that_begin_like_placeholders() {
+        for title in [
+            "Scandinavian Design",
+            "Bookkeeping for Beginners",
+            "Cover Her Face",
+            "Pages from a Journal",
+            "Documents of Rome",
+            "Nonesuch",
+            "Title IX",
+            "Templates of Power",
+        ] {
+            let pdf = format!("%PDF-1.4\n<< /Title ({title}) >>\n");
+            assert_eq!(
+                extract_pdf_metadata(pdf.as_bytes()).title.as_deref(),
+                Some(title),
+                "real title was rejected: {title}"
+            );
+        }
+
+        for placeholder in [
+            "Untitled",
+            "Untitled-1",
+            "Untitled Document 2",
+            "Document 3",
+            "scan_0001",
+            "Book1",
+            "Page 4",
+            "Cover",
+            "Doc1",
+            "Template",
+            "New Document",
+            "Title",
+            "None",
+            "Null",
+            "Unknown",
+            "Microsoft Word - alice_final_v3.doc",
+            "Microsoft PowerPoint - deck",
+            "Microsoft Excel - sheet",
+        ] {
+            let pdf = format!("%PDF-1.4\n<< /Title ({placeholder}) >>\n");
+            assert_eq!(
+                extract_pdf_metadata(pdf.as_bytes()).title,
+                None,
+                "placeholder was accepted: {placeholder}"
+            );
+        }
     }
 
     #[test]
@@ -1131,16 +1334,76 @@ endobj
     }
 
     #[test]
-    fn title_cases_shouting_cover_lines_but_keeps_acronyms() {
-        let metadata = infer_ocr_cover_metadata(
-            &ocr_payload("# THE FBI FILES OF USA TODAY\n\nBY LEWIS CARROLL"),
-            None,
+    fn title_cases_shouting_cover_lines_and_names() {
+        let cases = [
+            (
+                "# WAR AND PEACE\n\nLEO TOLSTOY",
+                "War and Peace",
+                "Leo Tolstoy",
+            ),
+            (
+                "# THE BIG SLEEP\n\nRAYMOND CHANDLER",
+                "The Big Sleep",
+                "Raymond Chandler",
+            ),
+            ("# DER PROZESS\n\nFRANZ KAFKA", "Der Prozess", "Franz Kafka"),
+            (
+                "# LES MISÉRABLES\n\nVICTOR HUGO",
+                "Les Misérables",
+                "Victor Hugo",
+            ),
+            (
+                "# THE FBI AND THE USA\n\nJ. EDGAR HOOVER",
+                "The FBI and the USA",
+                "J. Edgar Hoover",
+            ),
+            (
+                "# HISTORY OF THE BBC\n\nASA BRIGGS",
+                "History of the BBC",
+                "Asa Briggs",
+            ),
+            (
+                "# THE FBI FILES OF USA TODAY\n\nBY LEWIS CARROLL",
+                "The FBI Files of USA Today",
+                "Lewis Carroll",
+            ),
+        ];
+
+        for (payload, expected_title, expected_author) in cases {
+            let metadata = infer_ocr_cover_metadata(&ocr_payload(payload), None);
+            assert_eq!(metadata.title.as_deref(), Some(expected_title), "{payload}");
+            assert_eq!(
+                metadata.author.as_deref(),
+                Some(expected_author),
+                "{payload}"
+            );
+        }
+
+        assert_eq!(normalize_shouting_title("MIX AND MATCH"), "Mix and Match");
+        assert_eq!(normalize_shouting_title("DIM LID MILD"), "Dim Lid Mild");
+        assert_eq!(normalize_shouting_title("HENRY VIII"), "Henry VIII");
+        assert_eq!(normalize_shouting_title("THE BBC AND TV"), "The BBC and TV");
+        assert_eq!(
+            normalize_shouting_title("DER MANN UND DAS MEER"),
+            "Der Mann und das Meer"
         );
         assert_eq!(
-            metadata.title.as_deref(),
-            Some("The FBI Files of USA Today")
+            normalize_shouting_title("EL AMOR Y LA GUERRA"),
+            "El Amor y la Guerra"
         );
-        assert_eq!(metadata.author.as_deref(), Some("Lewis Carroll"));
+        assert_eq!(
+            normalize_shouting_title("LA VITA E BELLA"),
+            "La Vita e Bella"
+        );
+        assert_eq!(normalize_shouting_author("HENRY VIII"), "Henry VIII");
+        assert_eq!(
+            normalize_shouting_author("J. EDGAR HOOVER"),
+            "J. Edgar Hoover"
+        );
+        assert_eq!(
+            normalize_shouting_author("J.R.R. TOLKIEN"),
+            "J.R.R. Tolkien"
+        );
     }
 
     #[test]
