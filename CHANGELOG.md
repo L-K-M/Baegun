@@ -3,7 +3,7 @@
 ## Unreleased
 
 - The Debian and RPM packages describe Baegun properly, carry its licence and
-  appear under Office and Utilities in application menus.
+  appear under Utilities in application menus.
 - The window of the packaged app can no longer connect to addresses other than
   its own.
 - The window's look for a newer version gives up after fifteen seconds when
