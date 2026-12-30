@@ -4,6 +4,7 @@
   import type { ConversionJob } from '#lib/types.ts';
 
   export let job: ConversionJob;
+  export let busy = false;
   export let onclose: () => void;
   export let onretry: (id: string) => void;
   export let onopen: (path: string) => void;
@@ -53,10 +54,14 @@
       </div>
     {/if}
 
+    {#if busy && job.status === 'error'}
+      <p class="detail-note">Wait for the current run to finish before retrying this book.</p>
+    {/if}
+
     <div class="details-actions">
       <Button onclick={onclose}>Close</Button>
       {#if job.status === 'error'}
-        <Button variant="primary" onclick={() => onretry(job.id)}>Retry</Button>
+        <Button variant="primary" disabled={busy} onclick={() => onretry(job.id)}>Retry</Button>
       {:else if job.status === 'done' && job.outputPath}
         <Button onclick={() => onopen(job.outputPath as string)}>Open Book</Button>
         <Button variant="primary" onclick={() => onreveal(job.outputPath as string)}>Show in Folder</Button>
@@ -101,6 +106,11 @@
 
   .detail-message {
     white-space: pre-wrap;
+  }
+
+  .detail-note {
+    margin: 0;
+    color: #444;
   }
 
   .status {

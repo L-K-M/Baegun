@@ -276,8 +276,8 @@
   async function openMistralApiKeysPage() {
     try {
       await openUrl(MISTRAL_API_KEYS_URL);
-    } catch {
-      notifications.add('Unable to open the Mistral API keys page.', 'error');
+    } catch (error) {
+      notifications.add(errorText(error, 'Unable to open the Mistral API keys page.'), 'error');
     }
   }
 
@@ -287,9 +287,9 @@
     }
 
     try {
-      await openPath(outputDir.trim());
-    } catch {
-      notifications.add('Unable to open the target folder.', 'error');
+      await TauriService.openOutputFolder(outputDir.trim());
+    } catch (error) {
+      notifications.add(errorText(error, 'Unable to open the target folder.'), 'error');
     }
   }
 
@@ -412,21 +412,31 @@
   async function openJobBook(path: string) {
     try {
       await openPath(path);
-    } catch {
-      notifications.add('Unable to open the book.', 'error');
+    } catch (error) {
+      notifications.add(errorText(error, 'Unable to open the book.'), 'error');
     }
   }
 
   async function revealJobBook(path: string) {
     try {
       await revealItemInDir(path);
-    } catch {
-      notifications.add('Unable to show the book in its folder.', 'error');
+    } catch (error) {
+      notifications.add(errorText(error, 'Unable to show the book in its folder.'), 'error');
     }
   }
 
   function plural(count: number, singular: string): string {
     return `${count} ${count === 1 ? singular : `${singular}s`}`;
+  }
+
+  function errorText(error: unknown, fallback: string): string {
+    if (typeof error === 'string' && error.trim().length > 0) {
+      return error;
+    }
+    if (error instanceof Error && error.message.trim().length > 0) {
+      return error.message;
+    }
+    return fallback;
   }
 
   function formatResult(result: ConvertResponse): string {
@@ -813,6 +823,7 @@
   {#if selectedJob}
     <JobDetailsDialog
       job={selectedJob}
+      busy={converting}
       onclose={closeJobDetails}
       onretry={retryJob}
       onopen={openJobBook}

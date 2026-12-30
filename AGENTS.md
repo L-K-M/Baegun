@@ -27,7 +27,7 @@ No Python runtime or Tk GUI remains in the main architecture.
 - Packaging, validation, and atomic-publication errors preserve an existing destination and clean up the temporary output.
 - In the desktop app, API key entry and conversion toggles (`Include images`, `PDF comic mode`, `Run epubcheck`) live in `Settings...`; a key is required only when pending PDFs exist.
 - The desktop app Settings dialog includes a shortcut link to the Mistral API key page.
-- After at least one successful conversion, the desktop app can open the selected target output folder.
+- After at least one successful conversion, the desktop app can open the selected target output folder through a Rust command that verifies the path is a folder; opening a finished book uses the opener plugin restricted to `*.epub` paths.
 - During desktop conversions, backend stage progress events are emitted and shown in the progress modal. PDF uses input, OCR, normalize, package, optional validate, and complete; CBZ omits OCR/cache work.
 - The desktop queue supports per-file removal, a per-book details dialog with Retry, Open Book and Show in Folder actions, and Retry Failed; the progress modal includes a cancel button that stops after the current in-flight file.
 - EPUB output marks the first extracted image from the first PDF page as the cover image.

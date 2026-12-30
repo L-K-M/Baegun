@@ -12,6 +12,7 @@ pub fn run() {
             commands::convert_pdf,
             commands::is_directory,
             commands::get_system_colors,
+            commands::open_output_folder,
             updates::check_self_update,
             updates::open_release_url
         ])

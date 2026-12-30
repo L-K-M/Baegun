@@ -173,6 +173,28 @@ pub async fn is_directory(path: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
+pub fn open_output_folder(path: String) -> Result<(), String> {
+    let folder = validate_output_folder(Path::new(&path))?;
+    open::that(folder)
+        .map(|_| ())
+        .map_err(|error| format!("Unable to open the output folder: {error}"))
+}
+
+fn validate_output_folder(path: &Path) -> Result<&Path, String> {
+    if path.as_os_str().is_empty() {
+        return Err(String::from("No output folder was given."));
+    }
+
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| format!("Cannot open output folder '{}': {error}", path.display()))?;
+    if !metadata.is_dir() {
+        return Err(format!("'{}' is not a folder.", path.display()));
+    }
+
+    Ok(path)
+}
+
+#[tauri::command]
 pub fn get_system_colors() -> Result<crate::system_colors::SystemColors, String> {
     Ok(crate::system_colors::get_system_colors())
 }
@@ -277,5 +299,38 @@ fn command_names(command: &str) -> Vec<String> {
             }
         }
         names
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temporary_test_folder(name: &str) -> PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let folder = std::env::temp_dir().join(format!(
+            "baegun-output-folder-{name}-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&folder).expect("create temporary folder");
+        folder
+    }
+
+    #[test]
+    fn output_folder_validation_accepts_only_folders() {
+        let root = temporary_test_folder("validation");
+        let file = root.join("book.epub");
+        std::fs::write(&file, b"x").expect("write file");
+
+        assert!(validate_output_folder(&root).is_ok());
+        let error = validate_output_folder(&file).expect_err("file is not a folder");
+        assert!(error.contains("is not a folder"));
+        assert!(validate_output_folder(Path::new("")).is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
