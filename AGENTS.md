@@ -25,6 +25,7 @@ No Python runtime or Tk GUI remains in the main architecture.
 - Input and output paths that identify the same filesystem file are rejected before cache or network work, before temporary-file creation, and immediately before publication, including noncanonical, symlink, and hard-link aliases where supported.
 - EPUB output is staged in a securely created temporary file in the destination directory, optionally validated there, and atomically replaces the destination only after success on supported Unix and Windows platforms.
 - Packaging, validation, and atomic-publication errors preserve an existing destination and clean up the temporary output.
+- Every package ships `THIRD-PARTY-NOTICES.txt` and `RUST-STANDARD-LIBRARY-COPYRIGHT.html` (`bundle.resources`), the copyright notices and licence texts of the work of other people in Baegun. `scripts/third-party-notices.mjs` writes them from `Cargo.lock`, the cargo registry, `node_modules` and `src-tauri/licenses/`. Run it when `Cargo.lock`, the imports of the window or the toolchain change, and before a release; `cargo test` fails when a package of `Cargo.lock` is missing from the notices.
 - In the desktop app, API key entry and conversion toggles (`Include images`, `PDF comic mode`, `Run epubcheck`) live in `Settings...`; a key is required only when pending PDFs exist.
 - The desktop app Settings dialog includes a shortcut link to the Mistral API key page.
 - After at least one successful conversion, the desktop app can open the selected target output folder.

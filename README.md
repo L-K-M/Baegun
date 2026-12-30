@@ -116,6 +116,10 @@ CBZ archives are read in place without extraction. Baegun rejects encrypted entr
 - The queue supports per-file removal, and the conversion progress modal supports canceling the remaining queue after the current file finishes.
 - Desktop completion and cancellation summaries count only files included in the current run, not results retained from earlier runs.
 
+## Licence
+
+Baegun's own code is in the public domain (the Unlicense; see [LICENSE](LICENSE)). The packages contain the work of other people under their own licences: Rust crates, the Rust standard library, the parts of the window, and the two fonts of its look. Their copyright notices and licence texts travel with every package as `THIRD-PARTY-NOTICES.txt` and `RUST-STANDARD-LIBRARY-COPYRIGHT.html` in the program folder. [`scripts/third-party-notices.mjs`](scripts/third-party-notices.mjs) writes them; [`src-tauri/licenses/README.md`](src-tauri/licenses/README.md) says where each text comes from.
+
 # Development
 
 Run Tauri desktop app in dev mode:

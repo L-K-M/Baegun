@@ -1,0 +1,51 @@
+{
+  "about": "The npm packages whose code is compiled into the window. The list was read from the sources that `npx vite build --sourcemap` names in build/, on 2026-12-30. Run that build again after a change to what the window imports: this script then fails when a package is missing here.",
+  "packages": [
+    {
+      "name": "@lkmc/system7-ui"
+    },
+    {
+      "name": "@sveltejs/kit"
+    },
+    {
+      "name": "@tauri-apps/api"
+    },
+    {
+      "name": "@tauri-apps/plugin-dialog",
+      "licenceFilesFrom": "tauri-plugin-dialog-2.6.0",
+      "note": "The npm package carries only LICENSE.spdx, which is metadata and not a licence text. The texts are those of the plugin's crate of the same version, from the cargo registry."
+    },
+    {
+      "name": "@tauri-apps/plugin-opener",
+      "licenceFilesFrom": "tauri-plugin-opener-2.5.5",
+      "note": "The npm package carries only LICENSE.spdx, which is metadata and not a licence text. The texts are those of the plugin's crate of the same version, from the cargo registry."
+    },
+    {
+      "name": "svelte"
+    },
+    {
+      "name": "clsx"
+    },
+    {
+      "name": "devalue"
+    },
+    {
+      "name": "entities"
+    },
+    {
+      "name": "linkify-it"
+    },
+    {
+      "name": "markdown-it"
+    },
+    {
+      "name": "mdurl"
+    },
+    {
+      "name": "punycode.js"
+    },
+    {
+      "name": "uc.micro"
+    }
+  ]
+}
