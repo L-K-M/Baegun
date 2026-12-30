@@ -6,7 +6,7 @@ use crate::models::{
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use pulldown_cmark::{html, Options, Parser};
-use regex::Regex;
+use regex::{NoExpand, Regex};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -379,8 +379,9 @@ fn replace_table_reference(markdown: String, table_id: &str, content: &str) -> S
     let mut updated = markdown;
     for pattern in patterns {
         if let Ok(regex) = Regex::new(&pattern) {
+            // A plain string would expand "$12" in a price as a capture group.
             updated = regex
-                .replace_all(&updated, replacement.as_str())
+                .replace_all(&updated, NoExpand(&replacement))
                 .to_string();
         }
     }
@@ -910,7 +911,8 @@ fn xml_escape(input: &str) -> String {
 mod tests {
     use super::{
         decode_ocr_image_base64, make_xhtml_compatible, render_markdown_to_html,
-        replace_table_placeholders, resolve_comic_page_image_path, split_into_chapters,
+        replace_table_placeholders, replace_table_reference, resolve_comic_page_image_path,
+        split_into_chapters,
     };
     use crate::models::{OcrPage, OcrTable, TableFormat};
     use serde_json::json;
@@ -985,6 +987,21 @@ mod tests {
         assert!(replaced.contains("<table><tr><td>X</td></tr></table>"));
         assert!(!replaced.contains("table-main.html)"));
         assert!(!replaced.contains("<table-main.html>"));
+    }
+
+    #[test]
+    fn table_replacement_keeps_dollar_signs() {
+        let table =
+            "<table><tr><td>$12.99</td><td>$0</td><td>$total and ${total}</td></tr></table>";
+        for reference in [
+            "[Prices](prices.html)",
+            "<prices.html>",
+            "[prices.html]",
+            "prices.html",
+        ] {
+            let replaced = replace_table_reference(reference.to_string(), "prices.html", table);
+            assert_eq!(replaced.trim(), table, "for {reference}");
+        }
     }
 
     #[test]
