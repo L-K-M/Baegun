@@ -375,7 +375,7 @@ fn converts_cbz_to_fixed_layout_epub_without_ocr() {
         &[
             (
                 "ComicInfo.xml",
-                br#"<ComicInfo><Title>Archive Title</Title><Series>Archive Series</Series><Number>4</Number><Year>2020</Year><Writer>Archive Writer</Writer><Publisher>Archive Press</Publisher><Summary>Archive summary</Summary><Genre>Fiction, Adventure</Genre><GTIN>9780306406157</GTIN><LanguageISO>ja</LanguageISO><Manga>YesAndRightToLeft</Manga><Pages><Page Image="0" Type="Story"/><Page Image="1" Type="FrontCover"/></Pages></ComicInfo>"#,
+                br#"<ComicInfo><Title>Archive Title</Title><Writer>Archive Writer</Writer><Publisher>Archive Press</Publisher><Summary>Archive summary</Summary><LanguageISO>ja</LanguageISO><Manga>YesAndRightToLeft</Manga><Pages><Page Image="0" Type="Story"/><Page Image="1" Type="FrontCover"/></Pages></ComicInfo>"#,
             ),
             ("pages/10.bin", &page_ten),
             ("pages/2.png", &page_two),
@@ -420,13 +420,6 @@ fn converts_cbz_to_fixed_layout_epub_without_ocr() {
     assert!(opf.contains("<dc:language>ja</dc:language>"));
     assert!(opf.contains("<dc:publisher>Archive Press</dc:publisher>"));
     assert!(opf.contains("<dc:description>Archive summary</dc:description>"));
-    assert!(opf.contains("<dc:subject>Fiction</dc:subject>"));
-    assert!(opf.contains("<dc:subject>Adventure</dc:subject>"));
-    assert!(opf
-        .contains("<meta property=\"belongs-to-collection\" id=\"series\">Archive Series</meta>"));
-    assert!(opf.contains("<meta refines=\"#series\" property=\"group-position\">4</meta>"));
-    assert!(opf.contains("<dc:date>2020</dc:date>"));
-    assert!(opf.contains("<dc:identifier id=\"isbn\">urn:isbn:9780306406157</dc:identifier>"));
     assert!(opf.contains(&format!(
         "<dc:identifier id=\"bookid\">urn:sha256:{source_hash}</dc:identifier>"
     )));

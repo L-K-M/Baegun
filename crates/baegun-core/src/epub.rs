@@ -190,7 +190,6 @@ fn build_content_opf(book: &RenderedBook) -> String {
         })
         .unwrap_or_default();
     let date_meta = build_date_metadata(book.year.as_deref());
-    let series_meta = build_series_metadata(book.series.as_deref(), book.series_index.as_deref());
     let publisher_meta = book
         .publisher
         .as_ref()
@@ -245,7 +244,7 @@ fn build_content_opf(book: &RenderedBook) -> String {
     };
 
     format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<package xmlns=\"http://www.idpf.org/2007/opf\" unique-identifier=\"bookid\" version=\"3.0\"{}>\n  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n    <dc:identifier id=\"bookid\">urn:sha256:{}</dc:identifier>\n{}{}    <dc:language>{}</dc:language>\n{}{}{}{}{}{}{}{}  </metadata>\n  <manifest>\n{}  </manifest>\n  <spine{}>\n{}  </spine>\n</package>\n",
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<package xmlns=\"http://www.idpf.org/2007/opf\" unique-identifier=\"bookid\" version=\"3.0\"{}>\n  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n    <dc:identifier id=\"bookid\">urn:sha256:{}</dc:identifier>\n{}{}    <dc:language>{}</dc:language>\n{}{}{}{}{}{}{}  </metadata>\n  <manifest>\n{}  </manifest>\n  <spine{}>\n{}  </spine>\n</package>\n",
         package_prefix,
         xml_escape(&book.source_hash),
         title_meta,
@@ -256,7 +255,6 @@ fn build_content_opf(book: &RenderedBook) -> String {
         description_meta,
         subject_meta,
         date_meta,
-        series_meta,
         modified_meta,
         rendition_meta,
         manifest,
@@ -312,23 +310,6 @@ fn build_date_metadata(year: Option<&str>) -> String {
         return String::new();
     };
     format!("    <dc:date>{}</dc:date>\n", xml_escape(year))
-}
-
-fn build_series_metadata(series: Option<&str>, index: Option<&str>) -> String {
-    let Some(series) = series.map(str::trim).filter(|value| !value.is_empty()) else {
-        return String::new();
-    };
-    let mut metadata = format!(
-        "    <meta property=\"belongs-to-collection\" id=\"series\">{}</meta>\n    <meta refines=\"#series\" property=\"collection-type\">series</meta>\n",
-        xml_escape(series)
-    );
-    if let Some(index) = index.map(str::trim).filter(|value| !value.is_empty()) {
-        metadata.push_str(&format!(
-            "    <meta refines=\"#series\" property=\"group-position\">{}</meta>\n",
-            xml_escape(index)
-        ));
-    }
-    metadata
 }
 
 fn split_title(title: &str) -> (&str, Option<&str>) {
@@ -530,8 +511,6 @@ mod tests {
             publisher: None,
             description: None,
             subjects: Vec::new(),
-            series: None,
-            series_index: None,
             year: None,
             isbn: None,
             source_hash: "abc123".to_string(),
@@ -550,12 +529,10 @@ mod tests {
     }
 
     #[test]
-    fn content_opf_emits_creators_subtitle_series_date_and_isbn() {
+    fn content_opf_emits_creators_subtitle_date_and_isbn() {
         let mut book = sample_book();
         book.title = "Quiet Lanes: Measuring Traffic".to_string();
         book.author = Some("M. Oduya, L. Petrescu".to_string());
-        book.series = Some("Lane Studies".to_string());
-        book.series_index = Some("2".to_string());
         book.year = Some("2012".to_string());
         book.isbn = Some("9780306406157".to_string());
 
@@ -568,10 +545,6 @@ mod tests {
         assert!(
             opf.contains("<meta refines=\"#creator-2\" property=\"file-as\">Petrescu, L.</meta>")
         );
-        assert!(opf.contains(
-            "<meta property=\"belongs-to-collection\" id=\"series\">Lane Studies</meta>"
-        ));
-        assert!(opf.contains("<meta refines=\"#series\" property=\"group-position\">2</meta>"));
         assert!(opf.contains("<dc:date>2012</dc:date>"));
         assert!(opf.contains("<dc:identifier id=\"isbn\">urn:isbn:9780306406157</dc:identifier>"));
     }

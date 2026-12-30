@@ -293,9 +293,6 @@ fn parse_generated_metadata(content: &str) -> Result<BookMetadata> {
             .into_iter()
             .take(8)
             .collect(),
-        series: metadata_string(&value, "series"),
-        series_index: metadata_string(&value, "series_index")
-            .or_else(|| metadata_string(&value, "volume")),
         year: metadata_string(&value, "year").filter(|year| {
             year.len() == 4 && year.chars().all(|character| character.is_ascii_digit())
         }),

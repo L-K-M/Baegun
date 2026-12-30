@@ -31,8 +31,8 @@ No Python runtime or Tk GUI remains in the main architecture.
 - During desktop conversions, backend stage progress events are emitted and shown in the progress modal. PDF uses input, OCR, normalize, package, optional validate, and complete; CBZ omits OCR/cache work.
 - The desktop queue supports per-file removal, and the progress modal includes a cancel button that stops after the current in-flight file.
 - EPUB output marks the first extracted image from the first PDF page as the cover image.
-- EPUB metadata is resolved from explicit config, cover/title-page OCR text, PDF metadata, imprint ISBN/year lines, and best-effort Mistral LLM generation from OCR content when needed. OPF metadata includes main/subtitle titles, multiple creators with `file-as` sort names, series collection/position, publication year, and a separate ISBN identifier when available.
-- CBZ metadata is parsed locally from one bounded root `ComicInfo.xml` (title, writer, publisher, series/number, year, genre, GTIN/ISBN, summary, language); explicit config wins. Deleted page records are filtered, and only `Manga=YesAndRightToLeft` enables RTL.
+- EPUB metadata is resolved from explicit config, cover/title-page OCR text, PDF metadata, imprint ISBN/year lines, and best-effort Mistral LLM generation from OCR content when needed. OPF metadata includes main/subtitle titles, multiple creators with `file-as` sort names, publication year, and a separate ISBN identifier when available.
+- CBZ metadata is parsed locally from one bounded root `ComicInfo.xml` (title, writer, publisher, summary, language); explicit config wins. Deleted page records are filtered, and only `Manga=YesAndRightToLeft` enables RTL.
 - Desktop validation resolves `epubcheck` from `PATH`, bundled resources, common Homebrew/MacPorts locations, or `EPUBCHECK_BIN`.
 
 ## Quality Gates
@@ -123,7 +123,7 @@ Key modules:
 
 - `mistral.rs`: file upload + OCR request + retry + cleanup
 - `metadata.rs`: PDF metadata extraction + imprint ISBN/year parsing + metadata merge + optional LLM enrichment
-- `epub.rs`: OPF metadata including title parts, creators and sort names, series, date, and ISBN identifiers
+- `epub.rs`: OPF metadata including title parts, creators and sort names, date, and ISBN identifiers
 - `cache.rs`: `.baegun-cache` SHA256-keyed OCR payload cache
 - `cbz.rs`: safe local CBZ inspection, ComicInfo parsing, image validation/order, and fixed-layout rendering
 - `normalize.rs`: placeholder replacement, chapterization, XHTML rendering

@@ -100,16 +100,6 @@ fn merge_metadata(
         ]),
         description: first_non_empty([pdf_metadata.description, llm_metadata.description]),
         subjects,
-        series: first_non_empty([
-            pdf_metadata.series,
-            cover_metadata.series,
-            llm_metadata.series,
-        ]),
-        series_index: first_non_empty([
-            pdf_metadata.series_index,
-            cover_metadata.series_index,
-            llm_metadata.series_index,
-        ]),
         year: first_non_empty([pdf_metadata.year, cover_metadata.year, llm_metadata.year]),
         isbn: first_non_empty([pdf_metadata.isbn, cover_metadata.isbn, llm_metadata.isbn]),
     }
@@ -145,8 +135,6 @@ fn extract_pdf_metadata(pdf_bytes: &[u8]) -> BookMetadata {
         description: find_pdf_info_string(&pdf_text, "Subject")
             .or_else(|| find_xml_text(&pdf_text, "dc:description")),
         subjects: Vec::new(),
-        series: None,
-        series_index: None,
         year: find_xml_text(&pdf_text, "dc:date")
             .as_deref()
             .and_then(extract_year_from_text),
