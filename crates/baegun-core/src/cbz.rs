@@ -907,12 +907,7 @@ fn digit_end(bytes: &[u8], start: usize) -> usize {
 }
 
 fn xml_escape(input: &str) -> String {
-    input
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+    crate::sanitize::escape_xml_attribute(input)
 }
 
 #[cfg(test)]

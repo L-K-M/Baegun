@@ -343,12 +343,7 @@ aside.callout {
 }
 
 fn xml_escape(input: &str) -> String {
-    input
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+    crate::sanitize::escape_xml_attribute(input)
 }
 
 fn zip_error(path: &str) -> impl Fn(zip::result::ZipError) -> BaegunError + '_ {

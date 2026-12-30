@@ -278,6 +278,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "crc32fast",
+ "html5ever 0.38.0",
  "jpeg-decoder",
  "png 0.18.1",
  "pulldown-cmark",

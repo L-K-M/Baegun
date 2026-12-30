@@ -3,6 +3,7 @@ use crate::models::{
     BookMetadata, ConvertConfig, ImageAsset, MistralOcrResponse, OcrPage, OcrTable,
     PageProgressionDirection, RenderedBook, RenderedChapter, TableFormat,
 };
+use crate::sanitize::{escape_xml_attribute, sanitize_language_tag, sanitize_xhtml_fragment};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use pulldown_cmark::{html, Options, Parser};
@@ -25,10 +26,8 @@ pub fn normalize_to_rendered_book(
     }
 
     let extracted_images = extract_images(&pages, cfg.include_images)?;
-    let language = metadata
-        .language
-        .clone()
-        .unwrap_or_else(|| cfg.language.clone());
+    let language = resolved_language(cfg, metadata);
+    let allowed_image_paths = allowed_image_paths(&extracted_images.images);
 
     let mut page_markdown = Vec::new();
     for page in &pages {
@@ -72,7 +71,7 @@ pub fn normalize_to_rendered_book(
         };
 
         let file_name = format!("chapter-{:03}-{unique_slug}.xhtml", index + 1);
-        let html_fragment = render_markdown_to_html(&markdown);
+        let html_fragment = render_markdown_to_html(&markdown, &allowed_image_paths);
         let xhtml = wrap_xhtml_document(&title, &language, &html_fragment);
 
         chapters.push(RenderedChapter {
@@ -115,10 +114,7 @@ fn normalize_comic_to_rendered_book(
     source_hash: &str,
 ) -> Result<RenderedBook> {
     let extracted_images = extract_images(pages, true)?;
-    let language = metadata
-        .language
-        .clone()
-        .unwrap_or_else(|| cfg.language.clone());
+    let language = resolved_language(cfg, metadata);
 
     if extracted_images.images.is_empty() {
         return Err(BaegunError::ocr_schema(
@@ -172,6 +168,22 @@ fn normalize_comic_to_rendered_book(
         fixed_layout: false,
         page_progression_direction: PageProgressionDirection::LeftToRight,
     })
+}
+
+fn resolved_language(cfg: &ConvertConfig, metadata: &BookMetadata) -> String {
+    metadata
+        .language
+        .as_deref()
+        .and_then(sanitize_language_tag)
+        .or_else(|| sanitize_language_tag(&cfg.language))
+        .unwrap_or_else(|| String::from("en"))
+}
+
+fn allowed_image_paths(images: &[ImageAsset]) -> HashSet<String> {
+    images
+        .iter()
+        .map(|image| format!("../images/{}", image.file_name))
+        .collect()
 }
 
 struct ExtractedImages {
@@ -643,7 +655,7 @@ fn join_lines_trimmed(lines: &[&str]) -> String {
     lines.join("\n").trim().to_owned()
 }
 
-fn render_markdown_to_html(markdown: &str) -> String {
+fn render_markdown_to_html(markdown: &str, allowed_images: &HashSet<String>) -> String {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_STRIKETHROUGH);
@@ -654,131 +666,7 @@ fn render_markdown_to_html(markdown: &str) -> String {
     let mut html_output = String::new();
     html::push_html(&mut html_output, parser);
 
-    let html_output = html_output
-        .replace("<blockquote>", "<aside class=\"callout\">")
-        .replace("</blockquote>", "</aside>");
-
-    let html_output = make_xhtml_compatible(&html_output);
-
-    add_heading_anchors(html_output)
-}
-
-/// Best-effort hardening of a rendered HTML fragment toward well-formed XHTML.
-///
-/// `pulldown-cmark` passes raw inline/block HTML straight through, and OCR table
-/// payloads are injected verbatim before rendering. EPUB chapter documents must be
-/// well-formed XML, so unclosed void elements (`<br>`, `<img>`) and bare ampersands
-/// coming from that raw HTML would otherwise make the chapter invalid and fail
-/// epubcheck. This fixes the two failure modes seen most often in real OCR output.
-/// It is not a full HTML5 parser, so deeply malformed markup (e.g. unclosed
-/// `<td>`) is still out of scope.
-fn make_xhtml_compatible(html: &str) -> String {
-    let closed = close_void_elements(html);
-    escape_bare_ampersands(&closed)
-}
-
-fn close_void_elements(html: &str) -> String {
-    // Self-close HTML void elements (with or without an existing trailing slash) so
-    // the output is valid XML. Attribute values containing `>` are not handled, but
-    // that essentially never occurs in OCR table markup.
-    let Ok(regex) = Regex::new(
-        r"(?i)<(br|hr|img|col|input|meta|link|area|base|source|track|wbr)([^>]*?)\s*/?>",
-    ) else {
-        return html.to_owned();
-    };
-
-    regex
-        .replace_all(html, |caps: &regex::Captures<'_>| {
-            let tag = caps[1].to_ascii_lowercase();
-            let attrs = caps.get(2).map(|value| value.as_str().trim()).unwrap_or("");
-            if attrs.is_empty() {
-                format!("<{tag} />")
-            } else {
-                format!("<{tag} {attrs} />")
-            }
-        })
-        .to_string()
-}
-
-fn escape_bare_ampersands(input: &str) -> String {
-    let mut output = String::with_capacity(input.len());
-    let mut rest = input;
-
-    while let Some(position) = rest.find('&') {
-        output.push_str(&rest[..position]);
-        let after = &rest[position + 1..];
-        if is_entity_reference(after) {
-            output.push('&');
-        } else {
-            output.push_str("&amp;");
-        }
-        rest = after;
-    }
-
-    output.push_str(rest);
-    output
-}
-
-/// Returns true when `after` (the text immediately following an `&`) begins a valid
-/// character reference: `name;`, `#123;`, or `#xAB;`.
-fn is_entity_reference(after: &str) -> bool {
-    let bytes = after.as_bytes();
-    if bytes.is_empty() {
-        return false;
-    }
-
-    let mut index = 0;
-    if bytes[index] == b'#' {
-        index += 1;
-        if index < bytes.len() && matches!(bytes[index], b'x' | b'X') {
-            index += 1;
-            let start = index;
-            while index < bytes.len() && bytes[index].is_ascii_hexdigit() {
-                index += 1;
-            }
-            return index > start && bytes.get(index) == Some(&b';');
-        }
-
-        let start = index;
-        while index < bytes.len() && bytes[index].is_ascii_digit() {
-            index += 1;
-        }
-        return index > start && bytes.get(index) == Some(&b';');
-    }
-
-    let start = index;
-    while index < bytes.len() && bytes[index].is_ascii_alphanumeric() {
-        index += 1;
-    }
-    index > start && bytes.get(index) == Some(&b';')
-}
-
-fn add_heading_anchors(input: String) -> String {
-    let Ok(heading_re) = Regex::new(r"(?s)<h([1-6])>(.*?)</h[1-6]>") else {
-        return input;
-    };
-    let Ok(tag_re) = Regex::new(r"<[^>]+>") else {
-        return input;
-    };
-
-    let mut seen = HashMap::<String, usize>::new();
-    heading_re
-        .replace_all(&input, |caps: &regex::Captures<'_>| {
-            let level = caps.get(1).map(|match_| match_.as_str()).unwrap_or("2");
-            let inner_html = caps.get(2).map(|match_| match_.as_str()).unwrap_or("");
-            let plain = tag_re.replace_all(inner_html, "").to_string();
-            let slug_base = slugify(&plain);
-            let counter = seen.entry(slug_base.clone()).or_insert(0);
-            *counter += 1;
-            let slug = if *counter == 1 {
-                slug_base
-            } else {
-                format!("{}-{}", slug_base, *counter)
-            };
-
-            format!("<h{level} id=\"{slug}\">{inner_html}</h{level}>")
-        })
-        .to_string()
+    sanitize_xhtml_fragment(&html_output, allowed_images)
 }
 
 fn wrap_xhtml_document(title: &str, language: &str, body_html: &str) -> String {
@@ -873,7 +761,7 @@ fn sanitize_file_stem(path: &Path) -> String {
         .unwrap_or_else(|| String::from("Document"))
 }
 
-fn slugify(value: &str) -> String {
+pub(crate) fn slugify(value: &str) -> String {
     let mut slug = value
         .chars()
         .map(|ch| {
@@ -898,23 +786,18 @@ fn slugify(value: &str) -> String {
 }
 
 fn xml_escape(input: &str) -> String {
-    input
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+    escape_xml_attribute(input)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_ocr_image_base64, make_xhtml_compatible, render_markdown_to_html,
-        replace_table_placeholders, resolve_comic_page_image_path, split_into_chapters,
+        decode_ocr_image_base64, render_markdown_to_html, replace_table_placeholders,
+        resolve_comic_page_image_path, split_into_chapters,
     };
     use crate::models::{OcrPage, OcrTable, TableFormat};
     use serde_json::json;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
     #[test]
     fn split_uses_h1_boundaries() {
@@ -1002,31 +885,34 @@ mod tests {
     }
 
     #[test]
-    fn raw_table_html_is_made_xhtml_compatible() {
-        // Raw HTML blocks (e.g. OCR table payloads) pass straight through the markdown
-        // renderer, so void elements and bare ampersands must be normalized for XHTML.
+    fn raw_table_html_and_named_entities_are_rendered_as_xhtml() {
         let rendered = render_markdown_to_html(
-            "<table><tr><td>AT&T<br></td><td><img src=\"a.png\"></td></tr></table>",
+            "<table><tr><td>AT&T &minus;1&nbsp;%<br></td></tr></table>",
+            &HashSet::new(),
         );
 
         assert!(rendered.contains("AT&amp;T"));
+        assert!(rendered.contains('−'));
+        assert!(rendered.contains('\u{a0}'));
         assert!(rendered.contains("<br />"));
-        assert!(rendered.contains("<img src=\"a.png\" />"));
         assert!(!rendered.contains("<br>"));
+        assert!(!rendered.contains("&minus;"));
     }
 
     #[test]
-    fn existing_entities_and_self_closed_tags_are_preserved() {
-        let input = "<p>a &amp; b &#160; c &#x41; <br /> <img src=\"x.png\" /></p>";
-        let normalized = make_xhtml_compatible(input);
+    fn existing_character_references_are_preserved_as_characters() {
+        let rendered = render_markdown_to_html(
+            "<p>a &amp; b &#160; c &#x41; <br /> <img src=\"x.png\" /></p>",
+            &HashSet::new(),
+        );
 
-        assert!(normalized.contains("&amp;"));
-        assert!(normalized.contains("&#160;"));
-        assert!(normalized.contains("&#x41;"));
-        assert!(!normalized.contains("&amp;amp;"));
-        assert!(!normalized.contains("<br /> />"));
-        assert_eq!(normalized.matches("<br />").count(), 1);
-        assert_eq!(normalized.matches("<img src=\"x.png\" />").count(), 1);
+        assert!(
+            rendered.contains("a &amp; b \u{a0} c A"),
+            "rendered: {rendered}"
+        );
+        assert!(!rendered.contains("&amp;amp;"));
+        assert_eq!(rendered.matches("<br />").count(), 1);
+        assert!(!rendered.contains("<img"));
     }
 
     #[test]
