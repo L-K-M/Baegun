@@ -27,6 +27,20 @@ pub fn resolve_book_metadata(
     )
 }
 
+/// Metadata for paths that never call the OCR or chat services. Explicit
+/// configuration still wins over embedded PDF metadata.
+pub(crate) fn resolve_local_metadata(cfg: &ConvertConfig, pdf_bytes: &[u8]) -> BookMetadata {
+    let pdf_metadata = extract_pdf_metadata(pdf_bytes);
+    BookMetadata {
+        title: first_non_empty([cfg.title.clone(), pdf_metadata.title]),
+        author: first_non_empty([cfg.author.clone(), pdf_metadata.author]),
+        language: resolve_language(cfg, pdf_metadata.language, None),
+        publisher: first_non_empty([cfg.publisher.clone(), pdf_metadata.publisher]),
+        description: pdf_metadata.description,
+        subjects: pdf_metadata.subjects,
+    }
+}
+
 /// Returns LLM-generated metadata, reusing a cached result when available so that
 /// repeat conversions (including OCR cache hits) do not re-issue the chat request.
 fn resolve_llm_metadata(
@@ -119,7 +133,7 @@ fn resolve_language(
     first_non_empty([pdf_language, llm_language, configured])
 }
 
-fn extract_pdf_metadata(pdf_bytes: &[u8]) -> BookMetadata {
+pub(crate) fn extract_pdf_metadata(pdf_bytes: &[u8]) -> BookMetadata {
     let pdf_text = String::from_utf8_lossy(pdf_bytes);
     let mut metadata = BookMetadata {
         title: find_pdf_info_string(&pdf_text, "Title")

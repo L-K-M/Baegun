@@ -7,6 +7,7 @@ mod mistral;
 mod models;
 mod normalize;
 mod output;
+mod pdf_comic;
 mod validate;
 
 pub use errors::{BaegunError, ErrorKind, Result};
@@ -146,6 +147,88 @@ where
     let mut source_hasher = Sha256::new();
     source_hasher.update(&pdf_bytes);
     let source_hash = format!("{:x}", source_hasher.finalize());
+
+    if cfg.comic_mode {
+        if let Some(rendered) = pdf_comic::try_extract_local_comic(&pdf_bytes, cfg, &source_hash) {
+            emit_progress(
+                &mut on_progress,
+                ConvertStage::Ocr,
+                2,
+                total_steps,
+                "Reading embedded comic page images locally",
+                Some(false),
+            );
+            emit_progress(
+                &mut on_progress,
+                ConvertStage::Normalize,
+                3,
+                total_steps,
+                "Preparing local fixed-layout comic pages",
+                Some(false),
+            );
+            emit_progress(
+                &mut on_progress,
+                ConvertStage::PackageEpub,
+                4,
+                total_steps,
+                "Packaging fixed-layout EPUB",
+                Some(false),
+            );
+            output::ensure_destination_is_distinct(
+                &source_identity,
+                &cfg.input_pdf,
+                &cfg.output_epub,
+            )?;
+            let validation = epub::package_and_publish(
+                &rendered,
+                &cfg.output_epub,
+                |temporary_path| {
+                    if cfg.validate {
+                        emit_progress(
+                            &mut on_progress,
+                            ConvertStage::Validate,
+                            5,
+                            total_steps,
+                            "Running epubcheck validation",
+                            Some(false),
+                        );
+                        validate::run_epubcheck(
+                            &cfg.epubcheck_bin,
+                            temporary_path,
+                            cfg.fail_on_warn,
+                        )
+                        .map(Some)
+                    } else {
+                        Ok(None)
+                    }
+                },
+                || {
+                    output::ensure_destination_is_distinct(
+                        &source_identity,
+                        &cfg.input_pdf,
+                        &cfg.output_epub,
+                    )
+                },
+            )?;
+            let summary = ConvertSummary {
+                output_path: cfg.output_epub.clone(),
+                pages_processed: rendered.chapters.len(),
+                chapters: rendered.chapters.len(),
+                images: rendered.images.len(),
+                cache_hit: false,
+                validation,
+            };
+            emit_progress(
+                &mut on_progress,
+                ConvertStage::Complete,
+                total_steps,
+                total_steps,
+                "Conversion complete",
+                Some(false),
+            );
+            return Ok(summary);
+        }
+    }
 
     emit_progress(
         &mut on_progress,

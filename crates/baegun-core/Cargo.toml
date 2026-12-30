@@ -9,6 +9,7 @@ base64.workspace = true
 chrono.workspace = true
 crc32fast.workspace = true
 jpeg-decoder.workspace = true
+lopdf.workspace = true
 png.workspace = true
 pulldown-cmark.workspace = true
 quick-xml.workspace = true
