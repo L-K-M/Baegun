@@ -11,7 +11,12 @@ pub fn resolve_book_metadata(
     cache_key: &str,
 ) -> BookMetadata {
     let pdf_metadata = extract_pdf_metadata(pdf_bytes);
-    let cover_metadata = infer_ocr_cover_metadata(ocr_payload);
+    let source_stem = cfg
+        .input_pdf
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .and_then(clean_metadata_value);
+    let cover_metadata = infer_ocr_cover_metadata(ocr_payload, source_stem.as_deref());
     let needs_llm = missing_metadata(cfg, &pdf_metadata, &cover_metadata);
     let llm_metadata = if needs_llm {
         resolve_llm_metadata(cfg, ocr_payload, cache_key)
@@ -153,16 +158,75 @@ fn extract_pdf_metadata(pdf_bytes: &[u8]) -> BookMetadata {
     metadata
 }
 
-fn infer_ocr_cover_metadata(ocr_payload: &MistralOcrResponse) -> BookMetadata {
+fn infer_ocr_cover_metadata(
+    ocr_payload: &MistralOcrResponse,
+    source_stem: Option<&str>,
+) -> BookMetadata {
     let lines = cover_candidate_lines(ocr_payload);
-    let title = infer_cover_title(&lines);
+    let mut title = infer_cover_title(&lines);
     let author = infer_cover_author(&lines, title.as_deref());
+    let is_letter = lines.iter().any(|line| is_salutation_line(&line.text))
+        && lines
+            .iter()
+            .any(|line| is_closing_line(&line.text) || is_signature_line(&line.text));
+    let title_is_author = title.as_deref().is_some_and(|title| {
+        author
+            .as_deref()
+            .is_some_and(|author| title.eq_ignore_ascii_case(author))
+    });
+
+    if is_letter || title_is_author {
+        title = infer_letter_subject(&lines).or_else(|| source_stem.map(str::to_owned));
+    }
 
     BookMetadata {
         title,
         author,
         ..BookMetadata::default()
     }
+}
+
+fn infer_letter_subject(lines: &[CoverLine]) -> Option<String> {
+    for line in lines {
+        let trimmed = line.text.trim();
+        let lowered = trimmed.to_lowercase();
+        for marker in ["betreff:", "subject:", "re:", "aw:"] {
+            if lowered.starts_with(marker) {
+                if let Some(subject) = trimmed
+                    .get(marker.len()..)
+                    .and_then(clean_metadata_value)
+                    .filter(|value| !value.is_empty())
+                {
+                    return Some(subject);
+                }
+            }
+        }
+    }
+
+    let salutation_index = lines
+        .iter()
+        .position(|line| is_salutation_line(&line.text))?;
+    for line in lines
+        .iter()
+        .skip(1)
+        .take(salutation_index.saturating_sub(1))
+    {
+        let text = line.text.trim();
+        if text.chars().any(|character| character.is_ascii_digit())
+            || is_cover_noise(text)
+            || is_closing_line(text)
+            || is_signature_line(text)
+        {
+            continue;
+        }
+        if text.split_whitespace().count() >= 2 {
+            if let Some(subject) = clean_metadata_value(text) {
+                return Some(subject);
+            }
+        }
+    }
+
+    None
 }
 
 #[derive(Debug, Clone)]
@@ -937,9 +1001,12 @@ endobj
 
     #[test]
     fn skips_preprint_stamp_and_uses_heading() {
-        let metadata = infer_ocr_cover_metadata(&ocr_payload(
-            "preprint 2611.00000v2 [physics.soc-ph] 3 Nov 2026\n\n# Quiet Lanes: Measuring Traffic",
-        ));
+        let metadata = infer_ocr_cover_metadata(
+            &ocr_payload(
+                "preprint 2611.00000v2 [physics.soc-ph] 3 Nov 2026\n\n# Quiet Lanes: Measuring Traffic",
+            ),
+            None,
+        );
 
         assert_eq!(
             metadata.title.as_deref(),
@@ -948,20 +1015,54 @@ endobj
     }
 
     #[test]
-    fn letter_uses_sender_not_salutation_as_author() {
-        let metadata = infer_ocr_cover_metadata(&ocr_payload(
-            "Anna Muster\nBeispielweg 3\n8000 Zürich\n\n12. März 1987\n\nLiebe Großmutter,\n\nvielen Dank für das Päckchen.\n\nHerzliche Grüße\n\nDeine Anna",
-        ));
+    fn letter_without_subject_uses_file_name_and_sender_as_author() {
+        let metadata = infer_ocr_cover_metadata(
+            &ocr_payload(
+                "Anna Muster\nBeispielweg 3\n8000 Zürich\n\n12. März 1987\n\nLiebe Großmutter,\n\nvielen Dank für das Päckchen.\n\nHerzliche Grüße\n\nDeine Anna",
+            ),
+            Some("letter-german"),
+        );
 
-        assert_eq!(metadata.title.as_deref(), Some("Anna Muster"));
+        assert_eq!(metadata.title.as_deref(), Some("letter-german"));
+        assert_eq!(metadata.author.as_deref(), Some("Anna Muster"));
+    }
+
+    #[test]
+    fn letter_with_subject_uses_subject_as_title() {
+        let metadata = infer_ocr_cover_metadata(
+            &ocr_payload(
+                "Anna Muster\nBeispielweg 3\n8000 Zürich\n\n12. März 1987\n\nBetreff: Die Socken\n\nLiebe Großmutter,\n\nvielen Dank für das Päckchen.\n\nHerzliche Grüße\n\nDeine Anna",
+            ),
+            Some("letter-german"),
+        );
+
+        assert_eq!(metadata.title.as_deref(), Some("Die Socken"));
+        assert_eq!(metadata.author.as_deref(), Some("Anna Muster"));
+    }
+
+    #[test]
+    fn resolve_letter_without_subject_uses_input_file_stem() {
+        let mut cfg = test_config();
+        cfg.input_pdf = PathBuf::from("letter-german.pdf");
+        let metadata = resolve_book_metadata(
+            &cfg,
+            b"%PDF-1.4\n",
+            &ocr_payload(
+                "Anna Muster\nBeispielweg 3\n8000 Zürich\n\n12. März 1987\n\nLiebe Großmutter,\n\nHerzliche Grüße\n\nDeine Anna",
+            ),
+            "key",
+        );
+
+        assert_eq!(metadata.title.as_deref(), Some("letter-german"));
         assert_eq!(metadata.author.as_deref(), Some("Anna Muster"));
     }
 
     #[test]
     fn does_not_treat_imprint_as_author() {
-        let metadata = infer_ocr_cover_metadata(&ocr_payload(
-            "# HOUSEHOLD COOKERY\n\n![Cover](cover.png)\n\nKITCHEN PRESS",
-        ));
+        let metadata = infer_ocr_cover_metadata(
+            &ocr_payload("# HOUSEHOLD COOKERY\n\n![Cover](cover.png)\n\nKITCHEN PRESS"),
+            None,
+        );
 
         assert_eq!(metadata.title.as_deref(), Some("HOUSEHOLD COOKERY"));
         assert_eq!(metadata.author, None);
@@ -969,10 +1070,10 @@ endobj
 
     #[test]
     fn infers_unicode_and_cjk_authors() {
-        let western = infer_ocr_cover_metadata(&ocr_payload("# A Novel\n\nÉmile Zola"));
+        let western = infer_ocr_cover_metadata(&ocr_payload("# A Novel\n\nÉmile Zola"), None);
         assert_eq!(western.author.as_deref(), Some("Émile Zola"));
 
-        let japanese = infer_ocr_cover_metadata(&ocr_payload("# 草枕\n\n夏目漱石"));
+        let japanese = infer_ocr_cover_metadata(&ocr_payload("# 草枕\n\n夏目漱石"), None);
         assert_eq!(japanese.title.as_deref(), Some("草枕"));
         assert_eq!(japanese.author.as_deref(), Some("夏目漱石"));
     }
@@ -985,9 +1086,10 @@ endobj
 
     #[test]
     fn infers_title_and_author_from_ocr_cover_page() {
-        let metadata = infer_ocr_cover_metadata(&ocr_payload(
-            "# The Analytical Engine\n\nby Ada Lovelace\n\n![Cover](cover.png)",
-        ));
+        let metadata = infer_ocr_cover_metadata(
+            &ocr_payload("# The Analytical Engine\n\nby Ada Lovelace\n\n![Cover](cover.png)"),
+            None,
+        );
 
         assert_eq!(metadata.title.as_deref(), Some("The Analytical Engine"));
         assert_eq!(metadata.author.as_deref(), Some("Ada Lovelace"));
@@ -995,8 +1097,10 @@ endobj
 
     #[test]
     fn infers_author_from_name_after_cover_title() {
-        let metadata =
-            infer_ocr_cover_metadata(&ocr_payload("Deep Work\n\nCal Newport\n\nCopyright 2016"));
+        let metadata = infer_ocr_cover_metadata(
+            &ocr_payload("Deep Work\n\nCal Newport\n\nCopyright 2016"),
+            None,
+        );
 
         assert_eq!(metadata.title.as_deref(), Some("Deep Work"));
         assert_eq!(metadata.author.as_deref(), Some("Cal Newport"));
