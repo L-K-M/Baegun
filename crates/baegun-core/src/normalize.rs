@@ -899,6 +899,9 @@ fn slugify(value: &str) -> String {
 
 fn xml_escape(input: &str) -> String {
     input
+        .chars()
+        .filter(|character| crate::metadata::is_xml_char(*character))
+        .collect::<String>()
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

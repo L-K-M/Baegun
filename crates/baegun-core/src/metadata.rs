@@ -120,22 +120,25 @@ fn resolve_language(
 }
 
 fn extract_pdf_metadata(pdf_bytes: &[u8]) -> BookMetadata {
+    // XMP packets are UTF-8 XML; PDF Info strings are decoded directly from
+    // bytes so UTF-16 and PDFDocEncoding values are not damaged by a lossy
+    // whole-file string conversion.
     let pdf_text = String::from_utf8_lossy(pdf_bytes);
     let mut metadata = BookMetadata {
-        title: find_pdf_info_string(&pdf_text, "Title")
+        title: find_pdf_info_string(pdf_bytes, "Title")
             .or_else(|| find_xml_text(&pdf_text, "dc:title")),
-        author: find_pdf_info_string(&pdf_text, "Author")
+        author: find_pdf_info_string(pdf_bytes, "Author")
             .or_else(|| find_xml_text(&pdf_text, "dc:creator")),
-        language: find_pdf_info_string(&pdf_text, "Lang")
+        language: find_pdf_info_string(pdf_bytes, "Lang")
             .or_else(|| find_xml_text(&pdf_text, "dc:language")),
-        publisher: find_pdf_info_string(&pdf_text, "Publisher")
+        publisher: find_pdf_info_string(pdf_bytes, "Publisher")
             .or_else(|| find_xml_text(&pdf_text, "dc:publisher")),
-        description: find_pdf_info_string(&pdf_text, "Subject")
+        description: find_pdf_info_string(pdf_bytes, "Subject")
             .or_else(|| find_xml_text(&pdf_text, "dc:description")),
         subjects: Vec::new(),
     };
 
-    if let Some(keywords) = find_pdf_info_string(&pdf_text, "Keywords")
+    if let Some(keywords) = find_pdf_info_string(pdf_bytes, "Keywords")
         .or_else(|| find_xml_text(&pdf_text, "pdf:Keywords"))
     {
         push_subjects(&mut metadata.subjects, split_keywords(&keywords));
@@ -304,103 +307,301 @@ fn is_cover_noise(line: &str) -> bool {
         || lower.contains("https://")
 }
 
-fn find_pdf_info_string(pdf_text: &str, key: &str) -> Option<String> {
-    let pattern = format!(r"/{}\s*(\((?:\\.|[^\\)])*\)|<[^>]+>)", regex::escape(key));
-    let regex = Regex::new(&pattern).ok()?;
-    let captures = regex.captures(pdf_text)?;
-    decode_pdf_string(captures.get(1)?.as_str()).and_then(|value| clean_metadata_value(&value))
-}
+const MAX_PDF_INFO_STRING_BYTES: usize = 64 * 1024;
 
-fn decode_pdf_string(raw: &str) -> Option<String> {
-    if raw.starts_with('(') && raw.ends_with(')') {
-        return Some(decode_pdf_literal_string(
-            &raw[1..raw.len().saturating_sub(1)],
-        ));
-    }
+fn find_pdf_info_string(pdf_bytes: &[u8], key: &str) -> Option<String> {
+    let needle = format!("/{key}");
+    let needle_bytes = needle.as_bytes();
+    let mut search_from = 0;
 
-    if raw.starts_with('<') && raw.ends_with('>') {
-        return decode_pdf_hex_string(&raw[1..raw.len().saturating_sub(1)]);
+    while let Some(relative) = find_bytes(&pdf_bytes[search_from..], needle_bytes) {
+        let match_start = search_from + relative;
+        let after_key = match_start + needle_bytes.len();
+        let boundary_ok = after_key >= pdf_bytes.len()
+            || matches!(
+                pdf_bytes[after_key],
+                b' ' | b'\t' | b'\r' | b'\n' | b'\x0c' | b'\x00' | b'(' | b'<' | b'[' | b'/'
+            );
+        if boundary_ok {
+            let mut value_start = after_key;
+            while value_start < pdf_bytes.len() && is_pdf_whitespace(pdf_bytes[value_start]) {
+                value_start += 1;
+            }
+            if value_start < pdf_bytes.len() {
+                let decoded = if pdf_bytes[value_start] == b'(' {
+                    parse_pdf_literal_string(pdf_bytes, value_start).map(|(bytes, _)| bytes)
+                } else if pdf_bytes[value_start] == b'<'
+                    && pdf_bytes.get(value_start + 1) != Some(&b'<')
+                {
+                    parse_pdf_hex_string(pdf_bytes, value_start).map(|(bytes, _)| bytes)
+                } else {
+                    None
+                };
+                if let Some(bytes) = decoded {
+                    if let Some(value) =
+                        decode_pdf_text(&bytes).and_then(|value| clean_metadata_value(&value))
+                    {
+                        return Some(value);
+                    }
+                }
+            }
+        }
+        search_from = match_start + 1;
     }
 
     None
 }
 
-fn decode_pdf_literal_string(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+fn is_pdf_whitespace(byte: u8) -> bool {
+    matches!(byte, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ')
+}
+
+fn parse_pdf_literal_string(bytes: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
+    if bytes.get(start) != Some(&b'(') {
+        return None;
+    }
+
+    let mut decoded = Vec::new();
+    let mut index = start + 1;
+    let mut depth = 1_usize;
 
     while index < bytes.len() {
-        if bytes[index] != b'\\' {
-            decoded.push(bytes[index]);
+        if index.saturating_sub(start) > MAX_PDF_INFO_STRING_BYTES {
+            return None;
+        }
+
+        let byte = bytes[index];
+        match byte {
+            b'\\' => {
+                index += 1;
+                let escaped = *bytes.get(index)?;
+                match escaped {
+                    b'n' => {
+                        decoded.push(b'\n');
+                        index += 1;
+                    }
+                    b'r' => {
+                        decoded.push(b'\r');
+                        index += 1;
+                    }
+                    b't' => {
+                        decoded.push(b'\t');
+                        index += 1;
+                    }
+                    b'b' => {
+                        decoded.push(8);
+                        index += 1;
+                    }
+                    b'f' => {
+                        decoded.push(12);
+                        index += 1;
+                    }
+                    b'(' | b')' | b'\\' => {
+                        decoded.push(escaped);
+                        index += 1;
+                    }
+                    b'\r' => {
+                        index += 1;
+                        if bytes.get(index) == Some(&b'\n') {
+                            index += 1;
+                        }
+                    }
+                    b'\n' => {
+                        index += 1;
+                    }
+                    b'0'..=b'7' => {
+                        let mut value = 0_u16;
+                        let mut digits = 0;
+                        while digits < 3 {
+                            match bytes.get(index) {
+                                Some(&digit @ b'0'..=b'7') => {
+                                    value = value * 8 + u16::from(digit - b'0');
+                                    index += 1;
+                                    digits += 1;
+                                }
+                                _ => break,
+                            }
+                        }
+                        decoded.push((value & 0xFF) as u8);
+                    }
+                    other => {
+                        decoded.push(other);
+                        index += 1;
+                    }
+                }
+            }
+            b'(' => {
+                depth += 1;
+                decoded.push(byte);
+                index += 1;
+            }
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((decoded, index + 1));
+                }
+                decoded.push(byte);
+                index += 1;
+            }
+            _ => {
+                decoded.push(byte);
+                index += 1;
+            }
+        }
+    }
+
+    None
+}
+
+fn parse_pdf_hex_string(bytes: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
+    if bytes.get(start) != Some(&b'<') || bytes.get(start + 1) == Some(&b'<') {
+        return None;
+    }
+
+    let mut digits = Vec::new();
+    let mut index = start + 1;
+    while index < bytes.len() {
+        if index.saturating_sub(start) > MAX_PDF_INFO_STRING_BYTES {
+            return None;
+        }
+        let byte = bytes[index];
+        if byte == b'>' {
+            break;
+        }
+        if is_pdf_whitespace(byte) {
             index += 1;
             continue;
         }
-
-        index += 1;
-        if index >= bytes.len() {
-            break;
+        if byte.is_ascii_hexdigit() {
+            digits.push(byte);
+            index += 1;
+            continue;
         }
-
-        match bytes[index] {
-            b'n' => decoded.push(b'\n'),
-            b'r' => decoded.push(b'\r'),
-            b't' => decoded.push(b'\t'),
-            b'b' => decoded.push(8),
-            b'f' => decoded.push(12),
-            b'(' | b')' | b'\\' => decoded.push(bytes[index]),
-            b'\r' | b'\n' => {
-                while index + 1 < bytes.len() && matches!(bytes[index + 1], b'\r' | b'\n') {
-                    index += 1;
-                }
-            }
-            b'0'..=b'7' => {
-                let start = index;
-                while index + 1 < bytes.len()
-                    && index + 1 - start < 3
-                    && matches!(bytes[index + 1], b'0'..=b'7')
-                {
-                    index += 1;
-                }
-                if let Ok(value) = u8::from_str_radix(&raw[start..=index], 8) {
-                    decoded.push(value);
-                }
-            }
-            other => decoded.push(other),
-        }
-
-        index += 1;
+        return None;
+    }
+    if bytes.get(index) != Some(&b'>') {
+        return None;
     }
 
-    String::from_utf8_lossy(&decoded).into_owned()
+    if digits.len() % 2 == 1 {
+        digits.push(b'0');
+    }
+    let mut decoded = Vec::with_capacity(digits.len() / 2);
+    for pair in digits.as_chunks::<2>().0 {
+        let high = hex_value(pair[0])?;
+        let low = hex_value(pair[1])?;
+        decoded.push((high << 4) | low);
+    }
+    Some((decoded, index + 1))
 }
 
-fn decode_pdf_hex_string(raw: &str) -> Option<String> {
-    let mut hex = raw
-        .chars()
-        .filter(|ch| !ch.is_ascii_whitespace())
-        .collect::<String>();
-    if hex.len() % 2 == 1 {
-        hex.push('0');
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+fn decode_pdf_string(raw: &[u8]) -> Option<String> {
+    let decoded = if raw.first() == Some(&b'(') {
+        parse_pdf_literal_string(raw, 0)?.0
+    } else if raw.first() == Some(&b'<') && raw.get(1) != Some(&b'<') {
+        parse_pdf_hex_string(raw, 0)?.0
+    } else {
+        return None;
+    };
+    decode_pdf_text(&decoded)
+}
+
+fn decode_pdf_text(bytes: &[u8]) -> Option<String> {
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        return Some(decode_utf16_units(rest, false));
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return Some(decode_utf16_units(rest, true));
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return Some(String::from_utf8_lossy(rest).into_owned());
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return Some(text.to_owned());
     }
 
-    let mut bytes = Vec::with_capacity(hex.len() / 2);
-    for chunk in hex.as_bytes().chunks(2) {
-        let pair = std::str::from_utf8(chunk).ok()?;
-        bytes.push(u8::from_str_radix(pair, 16).ok()?);
-    }
+    Some(decode_pdf_doc_encoding(bytes))
+}
 
-    if bytes.starts_with(&[0xFE, 0xFF]) {
-        let units = bytes[2..]
-            .as_chunks()
-            .0
-            .iter()
-            .map(|unit| u16::from_be_bytes(*unit))
-            .collect::<Vec<_>>();
-        return String::from_utf16(&units).ok();
-    }
+fn decode_utf16_units(bytes: &[u8], little_endian: bool) -> String {
+    let units = bytes.as_chunks::<2>().0.iter().map(|chunk| {
+        if little_endian {
+            u16::from_le_bytes(*chunk)
+        } else {
+            u16::from_be_bytes(*chunk)
+        }
+    });
+    char::decode_utf16(units)
+        .map(|character| character.unwrap_or('\u{FFFD}'))
+        .collect()
+}
 
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+fn decode_pdf_doc_encoding(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|&byte| match byte {
+            0x18 => '\u{02D8}',
+            0x19 => '\u{02C7}',
+            0x1A => '\u{02C6}',
+            0x1B => '\u{02D9}',
+            0x1C => '\u{02DD}',
+            0x1D => '\u{02DB}',
+            0x1E => '\u{02DA}',
+            0x1F => '\u{02DC}',
+            0x80 => '\u{2022}',
+            0x81 => '\u{2020}',
+            0x82 => '\u{2021}',
+            0x83 => '\u{2026}',
+            0x84 => '\u{2014}',
+            0x85 => '\u{2013}',
+            0x86 => '\u{0192}',
+            0x87 => '\u{2044}',
+            0x88 => '\u{2039}',
+            0x89 => '\u{203A}',
+            0x8A => '\u{2212}',
+            0x8B => '\u{2030}',
+            0x8C => '\u{201E}',
+            0x8D => '\u{201C}',
+            0x8E => '\u{201D}',
+            0x8F => '\u{2018}',
+            0x90 => '\u{2019}',
+            0x91 => '\u{201A}',
+            0x92 => '\u{2122}',
+            0x93 => '\u{FB01}',
+            0x94 => '\u{FB02}',
+            0x95 => '\u{0141}',
+            0x96 => '\u{0152}',
+            0x97 => '\u{0160}',
+            0x98 => '\u{0178}',
+            0x99 => '\u{017D}',
+            0x9A => '\u{0131}',
+            0x9B => '\u{0142}',
+            0x9C => '\u{0153}',
+            0x9D => '\u{0161}',
+            0x9E => '\u{017E}',
+            0xA0 => '\u{20AC}',
+            other => char::from(other),
+        })
+        .collect()
 }
 
 fn find_xml_text(document: &str, tag: &str) -> Option<String> {
@@ -471,8 +672,20 @@ fn missing_opt(value: Option<&str>) -> bool {
     value.and_then(clean_metadata_value).is_none()
 }
 
+pub(crate) fn is_xml_char(character: char) -> bool {
+    matches!(character, '\u{9}' | '\u{A}' | '\u{D}')
+        || matches!(
+            character as u32,
+            0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
+        )
+}
+
 fn clean_metadata_value(value: &str) -> Option<String> {
-    let cleaned = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    let filtered = value
+        .chars()
+        .filter(|character| is_xml_char(*character))
+        .collect::<String>();
+    let cleaned = filtered.split_whitespace().collect::<Vec<_>>().join(" ");
     if cleaned.is_empty() || cleaned.eq_ignore_ascii_case("unknown") {
         None
     } else {
@@ -515,8 +728,111 @@ endobj
 
     #[test]
     fn decodes_utf16_pdf_hex_string() {
-        let decoded = decode_pdf_string("<FEFF00420061006500670075006E>");
+        let decoded = decode_pdf_string(b"<FEFF00420061006500670075006E>");
         assert_eq!(decoded.as_deref(), Some("Baegun"));
+    }
+
+    fn pdf_with_info(title: &[u8], author: &[u8]) -> Vec<u8> {
+        let mut pdf = b"%PDF-1.4\n1 0 obj\n<< /Title ".to_vec();
+        pdf.extend_from_slice(title);
+        pdf.extend_from_slice(b" /Author ");
+        pdf.extend_from_slice(author);
+        pdf.extend_from_slice(b" >>\nendobj\n");
+        pdf
+    }
+
+    #[test]
+    fn decodes_utf16_big_endian_pdf_info_strings() {
+        let pdf = pdf_with_info(
+            b"(\xfe\xff\x00D\x00e\x00r\x00 \x00L\x00\xf6\x00w\x00e\x00 \x00\\(\x00B\x00a\x00n\x00d\x00 \x001\x00\\))",
+            b"(\xfe\xff\x00K\x00\xe4\x00t\x00h\x00e\x00 \x00M\x00\xfc\x00l\x00l\x00e\x00r)",
+        );
+        let metadata = extract_pdf_metadata(&pdf);
+        assert_eq!(metadata.title.as_deref(), Some("Der Löwe (Band 1)"));
+        assert_eq!(metadata.author.as_deref(), Some("Käthe Müller"));
+    }
+
+    #[test]
+    fn decodes_utf16_little_endian_pdf_info_strings() {
+        let mut title = vec![b'(', 0xFF, 0xFE];
+        for unit in "Der Löwe".encode_utf16() {
+            title.extend_from_slice(&unit.to_le_bytes());
+        }
+        title.push(b')');
+        let mut author = vec![b'(', 0xFF, 0xFE];
+        for unit in "Käthe Müller".encode_utf16() {
+            author.extend_from_slice(&unit.to_le_bytes());
+        }
+        author.push(b')');
+
+        let metadata = extract_pdf_metadata(&pdf_with_info(&title, &author));
+        assert_eq!(metadata.title.as_deref(), Some("Der Löwe"));
+        assert_eq!(metadata.author.as_deref(), Some("Käthe Müller"));
+    }
+
+    #[test]
+    fn decodes_hex_utf16_pdf_info_strings() {
+        let pdf = pdf_with_info(
+            b"<feff0044006500720020004c00f600770065>",
+            b"<feff004b00e40074006800650020004d00fc006c006c00650072>",
+        );
+        let metadata = extract_pdf_metadata(&pdf);
+        assert_eq!(metadata.title.as_deref(), Some("Der Löwe"));
+        assert_eq!(metadata.author.as_deref(), Some("Käthe Müller"));
+    }
+
+    #[test]
+    fn decodes_octal_pdfdoc_encoding_and_utf16_octal_strings() {
+        let pdf = pdf_with_info(
+            b"(\\376\\377\\000D\\000e\\000r\\000 \\000L\\000\\366\\000w\\000e)",
+            b"(K\\344the M\\374ller)",
+        );
+        let metadata = extract_pdf_metadata(&pdf);
+        assert_eq!(metadata.title.as_deref(), Some("Der Löwe"));
+        assert_eq!(metadata.author.as_deref(), Some("Käthe Müller"));
+    }
+
+    #[test]
+    fn decodes_latin_pdfdoc_encoding_strings() {
+        let pdf = pdf_with_info(b"(Der L\xf6we)", b"(K\xe4the M\xfcller)");
+        let metadata = extract_pdf_metadata(&pdf);
+        assert_eq!(metadata.title.as_deref(), Some("Der Löwe"));
+        assert_eq!(metadata.author.as_deref(), Some("Käthe Müller"));
+    }
+
+    #[test]
+    fn decodes_utf8_and_bom_pdf_info_strings() {
+        let bom_pdf = pdf_with_info(
+            b"(\xef\xbb\xbfDer L\xc3\xb6we)",
+            b"(\xef\xbb\xbfK\xc3\xa4the M\xc3\xbcller)",
+        );
+        let metadata = extract_pdf_metadata(&bom_pdf);
+        assert_eq!(metadata.title.as_deref(), Some("Der Löwe"));
+        assert_eq!(metadata.author.as_deref(), Some("Käthe Müller"));
+
+        let utf8_pdf = pdf_with_info(b"(Der L\xc3\xb6we)", b"(K\xc3\xa4the M\xc3\xbcller)");
+        let metadata = extract_pdf_metadata(&utf8_pdf);
+        assert_eq!(metadata.title.as_deref(), Some("Der Löwe"));
+        assert_eq!(metadata.author.as_deref(), Some("Käthe Müller"));
+    }
+
+    #[test]
+    fn keeps_balanced_parentheses_and_pdfdoc_punctuation() {
+        let pdf = pdf_with_info(b"(Der L\xf6we (Band 1))", b"(\x18\x80\xa0)");
+        let metadata = extract_pdf_metadata(&pdf);
+        assert_eq!(metadata.title.as_deref(), Some("Der Löwe (Band 1)"));
+        assert_eq!(metadata.author.as_deref(), Some("\u{02D8}\u{2022}\u{20AC}"));
+    }
+
+    #[test]
+    fn strips_xml_invalid_characters_from_pdf_info() {
+        let pdf = pdf_with_info(
+            b"(\xfe\xff\x00D\x00e\x00r\x00 \x00L\x00\xf6\x00w\x00e\x00\x01)",
+            b"(Jane\x00 Doe)",
+        );
+        let metadata = extract_pdf_metadata(&pdf);
+        assert_eq!(metadata.title.as_deref(), Some("Der Löwe"));
+        assert_eq!(metadata.author.as_deref(), Some("Jane Doe"));
     }
 
     #[test]

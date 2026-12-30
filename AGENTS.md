@@ -24,6 +24,7 @@ No Python runtime or Tk GUI remains in the main architecture.
 - Uploaded OCR files are deleted by default unless `--keep-remote-file` is set.
 - Input and output paths that identify the same filesystem file are rejected before cache or network work, before temporary-file creation, and immediately before publication, including noncanonical, symlink, and hard-link aliases where supported.
 - EPUB output is staged in a securely created temporary file in the destination directory, optionally validated there, and atomically replaces the destination only after success on supported Unix and Windows platforms.
+- Metadata and XHTML text passed through escaping is filtered of XML 1.0-invalid code points, whatever its source.
 - Packaging, validation, and atomic-publication errors preserve an existing destination and clean up the temporary output.
 - In the desktop app, API key entry and conversion toggles (`Include images`, `PDF comic mode`, `Run epubcheck`) live in `Settings...`; a key is required only when pending PDFs exist.
 - The desktop app Settings dialog includes a shortcut link to the Mistral API key page.
@@ -122,7 +123,7 @@ Important types:
 Key modules:
 
 - `mistral.rs`: file upload + OCR request + retry + cleanup
-- `metadata.rs`: PDF metadata extraction + metadata merge + optional LLM enrichment
+- `metadata.rs`: PDF metadata extraction (byte-level UTF-16/UTF-8/PDFDocEncoding Info strings, balanced literal parentheses, XML-safe filtering) + metadata merge + optional LLM enrichment
 - `cache.rs`: `.baegun-cache` SHA256-keyed OCR payload cache
 - `cbz.rs`: safe local CBZ inspection, ComicInfo parsing, image validation/order, and fixed-layout rendering
 - `normalize.rs`: placeholder replacement, chapterization, XHTML rendering
