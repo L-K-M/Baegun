@@ -1,4 +1,5 @@
 use crate::errors::{BaegunError, Result};
+use crate::line_layout::prepare_markdown;
 use crate::models::{
     BookMetadata, ConvertConfig, ImageAsset, MistralOcrResponse, OcrPage, OcrTable,
     PageProgressionDirection, RenderedBook, RenderedChapter, TableFormat,
@@ -650,7 +651,8 @@ fn render_markdown_to_html(markdown: &str) -> String {
     options.insert(Options::ENABLE_FOOTNOTES);
     options.insert(Options::ENABLE_TASKLISTS);
 
-    let parser = Parser::new_ext(markdown, options);
+    let markdown = prepare_markdown(markdown);
+    let parser = Parser::new_ext(&markdown, options);
     let mut html_output = String::new();
     html::push_html(&mut html_output, parser);
 
@@ -1013,6 +1015,20 @@ mod tests {
         assert!(rendered.contains("<br />"));
         assert!(rendered.contains("<img src=\"a.png\" />"));
         assert!(!rendered.contains("<br>"));
+    }
+
+    #[test]
+    fn renders_verse_line_breaks_and_keeps_dates_as_text() {
+        let verse =
+            render_markdown_to_html("How doth the little crocodile\nImprove his shining tail,");
+        assert!(verse.contains("crocodile<br />"));
+        assert!(verse.contains("Improve his shining tail,"));
+
+        let letter = render_markdown_to_html("Anna Muster\nBeispielweg 3\n\n12. März 1987");
+        assert!(letter.contains("Anna Muster<br />"));
+        assert!(letter.contains("Beispielweg 3"));
+        assert!(letter.contains("12. März 1987"));
+        assert!(!letter.contains("<ol"));
     }
 
     #[test]
