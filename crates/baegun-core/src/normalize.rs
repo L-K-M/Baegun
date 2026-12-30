@@ -50,6 +50,7 @@ pub fn normalize_to_rendered_book(
     }
 
     let full_markdown = page_markdown.join("\n\n");
+    let full_markdown = apply_image_descriptions(full_markdown);
     let chapter_drafts = split_into_chapters(&full_markdown);
 
     if chapter_drafts.is_empty() {
@@ -393,6 +394,114 @@ fn replace_image_placeholders(mut markdown: String, image_map: &HashMap<String, 
         markdown = markdown.replace(&format!("]({placeholder})"), &format!("]({relative_path})"));
     }
     markdown
+}
+
+fn apply_image_descriptions(markdown: String) -> String {
+    let captions = collect_image_captions(&markdown);
+    let Ok(image_re) = Regex::new(r"!\[([^\]]*)\]\(([^)]+)\)") else {
+        return markdown;
+    };
+    image_re
+        .replace_all(&markdown, |captures: &regex::Captures<'_>| {
+            let existing_alt = captures.get(1).map(|value| value.as_str()).unwrap_or("");
+            let target = captures.get(2).map(|value| value.as_str()).unwrap_or("");
+            let caption = captions.get(target.trim());
+            let alt = if let Some(caption) = caption {
+                caption.clone()
+            } else if is_placeholder_image_alt(existing_alt, target) {
+                String::new()
+            } else {
+                existing_alt.to_owned()
+            };
+            format!("![{alt}]({target})")
+        })
+        .to_string()
+}
+
+fn collect_image_captions(markdown: &str) -> HashMap<String, String> {
+    let Ok(image_line_re) = Regex::new(r"^\s*!\[[^\]]*\]\(([^)]+)\)\s*$") else {
+        return HashMap::new();
+    };
+    let Ok(caption_re) = Regex::new(
+        r"(?i)^(fig(?:ure)?\.?|plate|illustration|diagram|chart|map|photo(?:graph)?|abbildung|bild|figura|figur|afbeelding|figuur)\b",
+    ) else {
+        return HashMap::new();
+    };
+
+    let lines = markdown.lines().collect::<Vec<_>>();
+    let mut captions = HashMap::new();
+    let mut index = 0_usize;
+    while index < lines.len() {
+        let Some(captures) = image_line_re.captures(lines[index]) else {
+            index += 1;
+            continue;
+        };
+        let Some(target) = captures
+            .get(1)
+            .map(|value| value.as_str().trim().to_owned())
+        else {
+            index += 1;
+            continue;
+        };
+        let mut cursor = index + 1;
+        while cursor < lines.len() && lines[cursor].trim().is_empty() {
+            cursor += 1;
+        }
+        if cursor >= lines.len() {
+            break;
+        }
+        let caption_start = lines[cursor].trim();
+        if !caption_re.is_match(caption_start) {
+            index += 1;
+            continue;
+        }
+        let mut caption = String::new();
+        while cursor < lines.len() && !lines[cursor].trim().is_empty() {
+            let part = lines[cursor].trim().trim_matches(['*', '_']).trim();
+            if !part.is_empty() {
+                if !caption.is_empty() {
+                    caption.push(' ');
+                }
+                caption.push_str(part);
+            }
+            cursor += 1;
+        }
+        let cleaned = clean_markdown_alt_text(&caption);
+        if !cleaned.is_empty() {
+            captions.insert(target, cleaned);
+        }
+        index = cursor;
+    }
+    captions
+}
+
+fn clean_markdown_alt_text(text: &str) -> String {
+    let flattened = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cleaned = flattened.replace(['[', ']'], " ").replace('\n', " ");
+    cleaned
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(300)
+        .collect()
+}
+
+fn is_placeholder_image_alt(alt: &str, target: &str) -> bool {
+    let alt = alt.trim();
+    if alt.is_empty() {
+        return true;
+    }
+    let target_name = target.rsplit('/').next().unwrap_or(target).trim();
+    if alt.eq_ignore_ascii_case(target_name) {
+        return true;
+    }
+    let lowered = alt.to_ascii_lowercase();
+    [
+        ".jpeg", ".jpg", ".png", ".gif", ".webp", ".bmp", ".svg", ".tif", ".tiff",
+    ]
+    .iter()
+    .any(|extension| lowered.ends_with(extension))
 }
 
 fn strip_markdown_images(markdown: String) -> String {
@@ -909,12 +1018,50 @@ fn xml_escape(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_ocr_image_base64, make_xhtml_compatible, render_markdown_to_html,
-        replace_table_placeholders, resolve_comic_page_image_path, split_into_chapters,
+        apply_image_descriptions, decode_ocr_image_base64, make_xhtml_compatible,
+        render_markdown_to_html, replace_table_placeholders, resolve_comic_page_image_path,
+        split_into_chapters,
     };
     use crate::models::{OcrPage, OcrTable, TableFormat};
     use serde_json::json;
     use std::collections::HashMap;
+
+    #[test]
+    fn image_captions_become_alt_text_and_uncaptioned_filenames_become_empty() {
+        let markdown = concat!(
+            "![img-0.jpeg](../images/img-0.jpeg)\n\n",
+            "Figure 1: Vibration of three fences over one day.\n\n",
+            "![img-1.jpeg](../images/img-1.jpeg)\n\n",
+            "A verse line without a caption."
+        );
+        let described = apply_image_descriptions(markdown.to_string());
+        assert!(described.contains(
+            "![Figure 1: Vibration of three fences over one day.](../images/img-0.jpeg)"
+        ));
+        assert!(described.contains("![](../images/img-1.jpeg)"));
+        assert!(!described.contains("![img-0.jpeg]"));
+    }
+
+    #[test]
+    fn descriptive_alt_text_is_not_replaced_when_no_caption_exists() {
+        let markdown = "![A map of the town](../images/map.jpeg)";
+        let described = apply_image_descriptions(markdown.to_string());
+        assert_eq!(described, markdown);
+
+        let rendered = render_markdown_to_html(&described);
+        assert!(rendered.contains("alt=\"A map of the town\""));
+    }
+
+    #[test]
+    fn captioned_image_alt_is_rendered_in_html() {
+        let markdown = concat!(
+            "![img-0.jpeg](../images/img-0.jpeg)\n\n",
+            "Figure 2: Error over speed."
+        );
+        let described = apply_image_descriptions(markdown.to_string());
+        let rendered = render_markdown_to_html(&described);
+        assert!(rendered.contains("alt=\"Figure 2: Error over speed.\""));
+    }
 
     #[test]
     fn split_uses_h1_boundaries() {
