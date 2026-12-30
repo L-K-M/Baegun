@@ -16,6 +16,9 @@ const MAX_IMAGE_PIXELS: u64 = 100_000_000;
 const MAX_DECODED_IMAGE_BYTES: usize = 512 * 1024 * 1024;
 const MIN_PAGE_COVERAGE: f32 = 0.80;
 const MAX_ASPECT_DIFFERENCE: f32 = 0.18;
+const MATRIX_SKEW_TOLERANCE: f32 = 1e-3;
+const RECT_EPSILON: f32 = 0.01;
+const COLOR_EPSILON: f32 = 1e-4;
 
 struct PreparedPage {
     media_type: &'static str,
@@ -108,15 +111,24 @@ fn extract_page(document: &Document, page_id: ObjectId) -> Option<PreparedPage> 
     if page_rotation(document, page_dict) % 360 != 0 {
         return None;
     }
-    let (page_width, page_height) = page_box(document, page_dict)?;
-    let page_aspect = page_width / page_height;
+    if page_has_visible_annotation_appearance(document, page_dict) {
+        return None;
+    }
+    let page_box = page_box(document, page_dict)?;
+    let page_aspect = page_box.width / page_box.height;
 
     let xobjects = page_xobjects(document, page_id)?;
     let content_bytes = document
         .get_page_content_with_limit(page_id, MAX_PAGE_CONTENT_BYTES)
         .ok()?;
     let content = Content::decode(&content_bytes).ok()?;
-    let image_id = full_page_image(&content, &xobjects, page_width, page_height)?;
+    let image_id = full_page_image(
+        document,
+        &content,
+        &xobjects,
+        page_box.rect(),
+        page_box.width * page_box.height,
+    )?;
 
     let image = extract_image(document, image_id)?;
     let image_aspect = image.width as f32 / image.height as f32;
@@ -155,67 +167,451 @@ fn page_xobjects(document: &Document, page_id: ObjectId) -> Option<HashMap<Vec<u
     None
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Rect {
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+}
+
+impl Rect {
+    fn from_unit_square(ctm: &[f32; 6]) -> Self {
+        let corners = [(0.0_f32, 0.0_f32), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)];
+        let mut rect = Self {
+            min_x: f32::INFINITY,
+            min_y: f32::INFINITY,
+            max_x: f32::NEG_INFINITY,
+            max_y: f32::NEG_INFINITY,
+        };
+        for (x, y) in corners {
+            rect.include(transform_point(ctm, x, y));
+        }
+        rect
+    }
+
+    fn include(&mut self, point: (f32, f32)) {
+        self.min_x = self.min_x.min(point.0);
+        self.min_y = self.min_y.min(point.1);
+        self.max_x = self.max_x.max(point.0);
+        self.max_y = self.max_y.max(point.1);
+    }
+
+    fn area(&self) -> f32 {
+        ((self.max_x - self.min_x) * (self.max_y - self.min_y)).max(0.0)
+    }
+
+    fn contains(&self, other: &Self) -> bool {
+        self.min_x <= other.min_x + RECT_EPSILON
+            && self.min_y <= other.min_y + RECT_EPSILON
+            && self.max_x + RECT_EPSILON >= other.max_x
+            && self.max_y + RECT_EPSILON >= other.max_y
+    }
+
+    fn expanded(&self, amount: f32) -> Self {
+        Self {
+            min_x: self.min_x - amount,
+            min_y: self.min_y - amount,
+            max_x: self.max_x + amount,
+            max_y: self.max_y + amount,
+        }
+    }
+}
+
+fn transform_point(ctm: &[f32; 6], x: f32, y: f32) -> (f32, f32) {
+    (
+        ctm[0] * x + ctm[2] * y + ctm[4],
+        ctm[1] * x + ctm[3] * y + ctm[5],
+    )
+}
+
+#[derive(Default)]
+struct PathBounds {
+    rect: Option<Rect>,
+}
+
+impl PathBounds {
+    fn add_transformed(&mut self, ctm: &[f32; 6], x: f32, y: f32) {
+        self.add(transform_point(ctm, x, y));
+    }
+
+    fn add(&mut self, point: (f32, f32)) {
+        match &mut self.rect {
+            Some(rect) => rect.include(point),
+            None => {
+                self.rect = Some(Rect {
+                    min_x: point.0,
+                    min_y: point.1,
+                    max_x: point.0,
+                    max_y: point.1,
+                })
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ColorSpace {
+    Gray,
+    Rgb,
+    Cmyk,
+    Other,
+}
+
+#[derive(Clone, Copy)]
+struct GraphicsState {
+    ctm: [f32; 6],
+    fill_space: ColorSpace,
+    stroke_space: ColorSpace,
+    fill_white: bool,
+    stroke_white: bool,
+    line_width: f32,
+    text_render_mode: i64,
+}
+
+impl Default for GraphicsState {
+    fn default() -> Self {
+        Self {
+            ctm: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            fill_space: ColorSpace::Gray,
+            stroke_space: ColorSpace::Gray,
+            fill_white: false,
+            stroke_white: false,
+            line_width: 1.0,
+            text_render_mode: 0,
+        }
+    }
+}
+
+enum VisiblePaint {
+    Image {
+        id: ObjectId,
+        rect: Rect,
+        upright: bool,
+        coverage: f32,
+    },
+    Path {
+        bounds: Rect,
+        white: bool,
+    },
+    Text {
+        white: bool,
+    },
+}
+
 fn full_page_image(
+    document: &Document,
     content: &Content,
     xobjects: &HashMap<Vec<u8>, ObjectId>,
-    page_width: f32,
-    page_height: f32,
+    page_rect: Rect,
+    page_area: f32,
 ) -> Option<ObjectId> {
-    let page_area = page_width * page_height;
     if page_area <= 0.0 {
         return None;
     }
 
-    let mut ctm = [1.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0];
-    let mut stack = Vec::new();
-    let mut coverage = HashMap::<ObjectId, f32>::new();
+    let mut state = GraphicsState::default();
+    let mut stack = Vec::<GraphicsState>::new();
+    let mut path = PathBounds::default();
+    let mut events = Vec::<VisiblePaint>::new();
 
     for operation in &content.operations {
-        match operation.operator.as_str() {
-            "q" => stack.push(ctm),
+        let operator = operation.operator.as_str();
+        let operands = &operation.operands;
+        match operator {
+            "q" => stack.push(state),
             "Q" => {
-                if let Some(previous) = stack.pop() {
-                    ctm = previous;
-                }
+                state = stack.pop()?;
             }
             "cm" => {
-                if operation.operands.len() == 6 {
-                    if let Some(matrix) = operands_matrix(&operation.operands) {
-                        ctm = multiply_matrix(&matrix, &ctm);
-                    }
+                let matrix = operands_matrix(operands)?;
+                state.ctm = multiply_matrix(&matrix, &state.ctm);
+            }
+            "m" | "l" => {
+                let values = operands_floats(operands, 2)?;
+                path.add_transformed(&state.ctm, values[0], values[1]);
+            }
+            "c" => {
+                let values = operands_floats(operands, 6)?;
+                for point in values.as_chunks::<2>().0 {
+                    path.add_transformed(&state.ctm, point[0], point[1]);
+                }
+            }
+            "v" | "y" => {
+                let values = operands_floats(operands, 4)?;
+                for point in values.as_chunks::<2>().0 {
+                    path.add_transformed(&state.ctm, point[0], point[1]);
+                }
+            }
+            "re" => {
+                let values = operands_floats(operands, 4)?;
+                let [x, y, width, height] = [values[0], values[1], values[2], values[3]];
+                for (px, py) in [
+                    (x, y),
+                    (x + width, y),
+                    (x, y + height),
+                    (x + width, y + height),
+                ] {
+                    path.add_transformed(&state.ctm, px, py);
+                }
+            }
+            "h" => {}
+            "n" => path = PathBounds::default(),
+            "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "S" | "s" => {
+                let fill = matches!(operator, "f" | "F" | "f*" | "B" | "B*" | "b" | "b*");
+                let stroke = matches!(operator, "S" | "s" | "B" | "B*" | "b" | "b*");
+                if let Some(bounds) = path.rect.take() {
+                    let bounds = if stroke {
+                        let scale = [
+                            state.ctm[0].abs(),
+                            state.ctm[1].abs(),
+                            state.ctm[2].abs(),
+                            state.ctm[3].abs(),
+                        ]
+                        .into_iter()
+                        .fold(0.0_f32, f32::max);
+                        bounds.expanded(state.line_width.abs() * scale / 2.0)
+                    } else {
+                        bounds
+                    };
+                    let white = match (fill, stroke) {
+                        (true, true) => state.fill_white && state.stroke_white,
+                        (true, false) => state.fill_white,
+                        (false, true) => state.stroke_white,
+                        (false, false) => false,
+                    };
+                    events.push(VisiblePaint::Path { bounds, white });
+                }
+            }
+            "W" | "W*" | "gs" | "sh" | "BI" | "ID" | "EI" | "d0" | "d1" => return None,
+            "w" => {
+                let values = operands_floats(operands, 1)?;
+                state.line_width = values[0];
+            }
+            "cs" | "CS" => {
+                let Some(Object::Name(name)) = operands.first() else {
+                    return None;
+                };
+                let space = color_space_from_name(name);
+                if operator == "cs" {
+                    state.fill_space = space;
+                } else {
+                    state.stroke_space = space;
+                }
+            }
+            "g" | "G" => {
+                let values = operands_floats(operands, 1)?;
+                let white = nearly(values[0], 1.0);
+                if operator == "g" {
+                    state.fill_space = ColorSpace::Gray;
+                    state.fill_white = white;
+                } else {
+                    state.stroke_space = ColorSpace::Gray;
+                    state.stroke_white = white;
+                }
+            }
+            "rg" | "RG" => {
+                let values = operands_floats(operands, 3)?;
+                let white = values.iter().all(|value| nearly(*value, 1.0));
+                if operator == "rg" {
+                    state.fill_space = ColorSpace::Rgb;
+                    state.fill_white = white;
+                } else {
+                    state.stroke_space = ColorSpace::Rgb;
+                    state.stroke_white = white;
+                }
+            }
+            "k" | "K" => {
+                let values = operands_floats(operands, 4)?;
+                let white = values.iter().all(|value| nearly(*value, 0.0));
+                if operator == "k" {
+                    state.fill_space = ColorSpace::Cmyk;
+                    state.fill_white = white;
+                } else {
+                    state.stroke_space = ColorSpace::Cmyk;
+                    state.stroke_white = white;
+                }
+            }
+            "sc" | "scn" | "SC" | "SCN" => {
+                let fill = matches!(operator, "sc" | "scn");
+                let space = if fill {
+                    state.fill_space
+                } else {
+                    state.stroke_space
+                };
+                let white = color_operands_are_white(operands, space);
+                if fill {
+                    state.fill_white = white;
+                } else {
+                    state.stroke_white = white;
+                }
+            }
+            "BT" | "ET" | "Tc" | "Tw" | "Tz" | "TL" | "Tf" | "Ts" | "Td" | "TD" | "Tm" | "T*"
+            | "MP" | "DP" | "BMC" | "BDC" | "EMC" | "BX" | "EX" | "ri" | "i" | "J" | "j" | "M"
+            | "d" => {}
+            "Tr" => {
+                state.text_render_mode = operands
+                    .first()
+                    .and_then(|operand| operand.as_i64().ok())
+                    .unwrap_or(-1);
+            }
+            "Tj" | "TJ" | "'" | "\"" => {
+                if state.text_render_mode != 3 && state.text_render_mode != 7 {
+                    events.push(VisiblePaint::Text {
+                        white: state.fill_white,
+                    });
                 }
             }
             "Do" => {
-                let Some(Object::Name(name)) = operation.operands.first() else {
-                    continue;
+                let Some(Object::Name(name)) = operands.first() else {
+                    return None;
                 };
-                let Some(image_id) = xobjects.get(name) else {
-                    continue;
-                };
-                let ratio = transformed_unit_square_area(&ctm) / page_area;
-                let entry = coverage.entry(*image_id).or_insert(0.0);
-                if ratio > *entry {
-                    *entry = ratio;
+                let image_id = *xobjects.get(name)?;
+                let subtype = xobject_subtype(document, image_id)?;
+                if subtype != b"Image" {
+                    // Form XObjects can draw arbitrary content; other XObject types
+                    // are unknown here too, so only image XObjects are considered.
+                    return None;
                 }
+                let rect = Rect::from_unit_square(&state.ctm);
+                let coverage = rect.area() / page_area;
+                let upright = matrix_is_upright(&state.ctm);
+                events.push(VisiblePaint::Image {
+                    id: image_id,
+                    rect,
+                    upright,
+                    coverage,
+                });
             }
-            _ => {}
+            _ => return None,
         }
     }
 
-    let mut candidates = coverage
-        .into_iter()
-        .filter(|(_, ratio)| *ratio >= MIN_PAGE_COVERAGE);
-    let first = candidates.next()?;
-    if candidates.next().is_some() {
+    let candidate_index = events
+        .iter()
+        .rposition(|event| matches!(event, VisiblePaint::Image { .. }))?;
+    let VisiblePaint::Image {
+        id,
+        rect: candidate_rect,
+        upright,
+        coverage,
+    } = events[candidate_index]
+    else {
+        unreachable!("candidate index points at an image event");
+    };
+    if !upright || coverage < MIN_PAGE_COVERAGE {
         return None;
     }
-    Some(first.0)
+    let candidate_covers_page = candidate_rect.contains(&page_rect);
+    for (index, event) in events.iter().enumerate() {
+        if index == candidate_index {
+            continue;
+        }
+        if index > candidate_index {
+            // Any visible painting after the picture would be lost.
+            return None;
+        }
+        match event {
+            VisiblePaint::Image { rect, .. } => {
+                if !candidate_rect.contains(rect) {
+                    return None;
+                }
+            }
+            VisiblePaint::Path { bounds, white } => {
+                if !*white && !candidate_rect.contains(bounds) {
+                    return None;
+                }
+            }
+            VisiblePaint::Text { white } => {
+                if !*white && !candidate_covers_page {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(id)
+}
+
+fn xobject_subtype(document: &Document, id: ObjectId) -> Option<Vec<u8>> {
+    let stream = document.get_object(id).ok()?.as_stream().ok()?;
+    let subtype = stream.dict.get(b"Subtype").ok()?.as_name().ok()?;
+    Some(subtype.to_vec())
+}
+
+fn matrix_is_upright(ctm: &[f32; 6]) -> bool {
+    if ctm[0] <= 0.0 || ctm[3] <= 0.0 {
+        return false;
+    }
+    let scale = ctm[0].abs().max(ctm[3].abs()).max(1.0);
+    let tolerance = MATRIX_SKEW_TOLERANCE * scale;
+    ctm[1].abs() <= tolerance && ctm[2].abs() <= tolerance
+}
+
+fn nearly(left: f32, right: f32) -> bool {
+    (left - right).abs() <= COLOR_EPSILON
+}
+
+fn color_space_from_name(name: &[u8]) -> ColorSpace {
+    match name {
+        b"DeviceGray" | b"CalGray" | b"G" => ColorSpace::Gray,
+        b"DeviceRGB" | b"CalRGB" | b"RGB" => ColorSpace::Rgb,
+        b"DeviceCMYK" | b"CMYK" => ColorSpace::Cmyk,
+        _ => ColorSpace::Other,
+    }
+}
+
+fn color_operands_are_white(operands: &[Object], space: ColorSpace) -> bool {
+    let mut values = Vec::with_capacity(operands.len());
+    for operand in operands {
+        let Ok(value) = operand.as_float() else {
+            return false;
+        };
+        if !value.is_finite() {
+            return false;
+        }
+        values.push(value);
+    }
+    match (space, values.as_slice()) {
+        (ColorSpace::Gray, [gray]) => nearly(*gray, 1.0),
+        (ColorSpace::Rgb, [red, green, blue]) => {
+            nearly(*red, 1.0) && nearly(*green, 1.0) && nearly(*blue, 1.0)
+        }
+        (ColorSpace::Cmyk, [cyan, magenta, yellow, black]) => {
+            nearly(*cyan, 0.0)
+                && nearly(*magenta, 0.0)
+                && nearly(*yellow, 0.0)
+                && nearly(*black, 0.0)
+        }
+        _ => false,
+    }
+}
+
+fn operands_floats(operands: &[Object], count: usize) -> Option<Vec<f32>> {
+    if operands.len() != count {
+        return None;
+    }
+    let mut values = Vec::with_capacity(count);
+    for operand in operands {
+        let value = operand.as_float().ok()?;
+        if !value.is_finite() {
+            return None;
+        }
+        values.push(value);
+    }
+    Some(values)
 }
 
 fn operands_matrix(operands: &[Object]) -> Option<[f32; 6]> {
+    if operands.len() != 6 {
+        return None;
+    }
     let mut values = [0.0_f32; 6];
     for (value, operand) in values.iter_mut().zip(operands) {
-        *value = operand.as_float().ok()?;
+        let number = operand.as_float().ok()?;
+        if !number.is_finite() {
+            return None;
+        }
+        *value = number;
     }
     Some(values)
 }
@@ -231,21 +627,73 @@ fn multiply_matrix(left: &[f32; 6], right: &[f32; 6]) -> [f32; 6] {
     ]
 }
 
-fn transformed_unit_square_area(ctm: &[f32; 6]) -> f32 {
-    let corners = [(0.0_f32, 0.0_f32), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)];
-    let mut min_x = f32::INFINITY;
-    let mut max_x = f32::NEG_INFINITY;
-    let mut min_y = f32::INFINITY;
-    let mut max_y = f32::NEG_INFINITY;
-    for (x, y) in corners {
-        let tx = ctm[0] * x + ctm[2] * y + ctm[4];
-        let ty = ctm[1] * x + ctm[3] * y + ctm[5];
-        min_x = min_x.min(tx);
-        max_x = max_x.max(tx);
-        min_y = min_y.min(ty);
-        max_y = max_y.max(ty);
+fn page_has_visible_annotation_appearance(
+    document: &Document,
+    page_dict: &lopdf::Dictionary,
+) -> bool {
+    if !page_dict.has(b"Annots") {
+        return false;
     }
-    ((max_x - min_x) * (max_y - min_y)).max(0.0)
+    let Ok(annots) = page_dict.get_deref(b"Annots", document) else {
+        return true;
+    };
+    let Some(array) = annots.as_array().ok() else {
+        return true;
+    };
+    for item in array {
+        let annotation = match item {
+            Object::Reference(id) => match document.get_dictionary(*id) {
+                Ok(dictionary) => dictionary,
+                Err(_) => return true,
+            },
+            Object::Dictionary(dictionary) => dictionary,
+            _ => return true,
+        };
+        let flags = annotation
+            .get(b"F")
+            .ok()
+            .and_then(|object| object.as_i64().ok())
+            .unwrap_or(0);
+        // Invisible (1), Hidden (2), and NoView (32) annotations are not displayed.
+        if flags & (1 | 2 | 32) != 0 {
+            continue;
+        }
+        if annotation.has(b"AP") {
+            let Ok(appearance) = annotation.get_deref(b"AP", document) else {
+                return true;
+            };
+            match appearance {
+                Object::Dictionary(dictionary) => {
+                    if !dictionary.is_empty() {
+                        return true;
+                    }
+                }
+                Object::Null => {}
+                _ => return true,
+            }
+        }
+    }
+    false
+}
+
+struct PageBox {
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+    width: f32,
+    height: f32,
+}
+
+impl PageBox {
+    fn rect(&self) -> Rect {
+        Rect {
+            min_x: self.min_x,
+            min_y: self.min_y,
+            max_x: self.max_x,
+            max_y: self.max_y,
+        }
+    }
 }
 
 fn page_rotation(document: &Document, page_dict: &lopdf::Dictionary) -> i64 {
@@ -274,7 +722,7 @@ fn page_rotation(document: &Document, page_dict: &lopdf::Dictionary) -> i64 {
     }
 }
 
-fn page_box(document: &Document, page_dict: &lopdf::Dictionary) -> Option<(f32, f32)> {
+fn page_box(document: &Document, page_dict: &lopdf::Dictionary) -> Option<PageBox> {
     let mut current = page_dict;
     let mut seen = 0;
     loop {
@@ -286,18 +734,29 @@ fn page_box(document: &Document, page_dict: &lopdf::Dictionary) -> Option<(f32, 
                         let mut valid = true;
                         for (value, operand) in values.iter_mut().zip(array) {
                             match operand.as_float() {
-                                Ok(number) => *value = number,
-                                Err(_) => {
+                                Ok(number) if number.is_finite() => *value = number,
+                                _ => {
                                     valid = false;
                                     break;
                                 }
                             }
                         }
                         if valid {
-                            let width = (values[2] - values[0]).abs();
-                            let height = (values[3] - values[1]).abs();
+                            let min_x = values[0].min(values[2]);
+                            let min_y = values[1].min(values[3]);
+                            let max_x = values[0].max(values[2]);
+                            let max_y = values[1].max(values[3]);
+                            let width = max_x - min_x;
+                            let height = max_y - min_y;
                             if width > 0.0 && height > 0.0 {
-                                return Some((width, height));
+                                return Some(PageBox {
+                                    min_x,
+                                    min_y,
+                                    max_x,
+                                    max_y,
+                                    width,
+                                    height,
+                                });
                             }
                         }
                     }
@@ -333,6 +792,9 @@ fn extract_image(document: &Document, image_id: ObjectId) -> Option<PreparedPage
     if dictionary.has(b"ImageMask") || dictionary.has(b"SMask") || dictionary.has(b"Mask") {
         return None;
     }
+    if !decode_is_identity(document, dictionary) {
+        return None;
+    }
 
     let filter = single_filter(document, dictionary)?;
     match filter.as_str() {
@@ -340,6 +802,27 @@ fn extract_image(document: &Document, image_id: ObjectId) -> Option<PreparedPage
         "FlateDecode" => extract_flate_image(document, dictionary, stream),
         _ => None,
     }
+}
+
+fn decode_is_identity(document: &Document, dictionary: &lopdf::Dictionary) -> bool {
+    if !dictionary.has(b"Decode") {
+        return true;
+    }
+    let Ok(object) = dictionary.get_deref(b"Decode", document) else {
+        return false;
+    };
+    let Ok(array) = object.as_array() else {
+        return false;
+    };
+    if array.len() < 2 || array.len() % 2 != 0 {
+        return false;
+    }
+    array.as_chunks::<2>().0.iter().all(|pair| {
+        let (Ok(low), Ok(high)) = (pair[0].as_float(), pair[1].as_float()) else {
+            return false;
+        };
+        nearly(low, 0.0) && nearly(high, 1.0)
+    })
 }
 
 fn single_filter(document: &Document, dictionary: &lopdf::Dictionary) -> Option<String> {
