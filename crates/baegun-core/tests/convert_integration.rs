@@ -129,7 +129,12 @@ fn pdf_comic_keeps_text_pages_and_uses_page_images() {
     }},
     {{
       "index": 1,
-      "markdown": "To be continued on the next page",
+      "markdown": "To be continued on the next page\n\n![Earlier page](../images/img-001.png)",
+      "images": []
+    }},
+    {{
+      "index": 2,
+      "markdown": "The final page\n\n![Missing](../images/missing.png)",
       "images": []
     }}
   ]
@@ -140,8 +145,8 @@ fn pdf_comic_keeps_text_pages_and_uses_page_images() {
     seed_cache_json(&cfg, pdf_bytes, &fixture);
 
     let summary = convert_pdf_to_epub(&cfg).expect("cached comic conversion should succeed");
-    assert_eq!(summary.pages_processed, 2);
-    assert_eq!(summary.chapters, 2);
+    assert_eq!(summary.pages_processed, 3);
+    assert_eq!(summary.chapters, 3);
     assert_eq!(summary.images, 1);
 
     let mut archive = ZipArchive::new(File::open(&output_epub).expect("EPUB should exist"))
@@ -154,6 +159,15 @@ fn pdf_comic_keeps_text_pages_and_uses_page_images() {
     let chapter = read_zip_entry(&mut archive, text_chapter);
     assert!(chapter.contains("To be continued on the next page"));
     assert!(chapter.contains("Page 2"));
+    assert!(!chapter.contains("<img"));
+    let last_chapter = names
+        .iter()
+        .find(|name| name.starts_with("OEBPS/text/chapter-003-"))
+        .expect("the last page should survive a missing image");
+    let last = read_zip_entry(&mut archive, last_chapter);
+    assert!(last.contains("The final page"));
+    assert!(!last.contains("<img"));
+    assert!(!last.contains("missing.png"));
 }
 
 #[test]

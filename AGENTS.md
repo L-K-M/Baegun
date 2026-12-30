@@ -125,7 +125,7 @@ Key modules:
 - `metadata.rs`: PDF metadata extraction + metadata merge + optional LLM enrichment
 - `cache.rs`: `.baegun-cache` SHA256-keyed OCR payload cache
 - `cbz.rs`: safe local CBZ inspection, ComicInfo parsing, image validation/order, and fixed-layout rendering
-- `normalize.rs`: placeholder replacement, chapterization, XHTML rendering; OCR comic mode selects each page's largest image and keeps pages without images as text/blank chapters
+- `normalize.rs`: placeholder replacement, chapterization, XHTML rendering; OCR comic mode chooses the largest mapped image with a payload on the current page. A Markdown path alone cannot replace a text or blank page.
 - `epub.rs`: EPUB packaging (zip + `content.opf` + `nav.xhtml`)
 - `validate.rs`: optional `epubcheck` execution
 

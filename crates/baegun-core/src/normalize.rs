@@ -430,6 +430,10 @@ fn resolve_comic_page_image_path(
 ) -> Option<String> {
     let mut best: Option<(u64, &str)> = None;
     for image in &page.images {
+        // An ID without a payload can also appear on an earlier page.
+        if image.image_base64.is_none() {
+            continue;
+        }
         let Some(mapped) = image_map.get(&image.id) else {
             continue;
         };
@@ -438,18 +442,8 @@ fn resolve_comic_page_image_path(
             best = Some((area, mapped.as_str()));
         }
     }
-    if let Some((_, mapped)) = best {
-        return Some(mapped.to_owned());
-    }
-
-    let first_markdown_target = first_markdown_image_target(&page.markdown)?;
-    image_map.get(&first_markdown_target).cloned().or_else(|| {
-        if first_markdown_target.starts_with("../images/") {
-            Some(first_markdown_target)
-        } else {
-            None
-        }
-    })
+    // Markdown paths alone cannot identify an image belonging to this page.
+    best.map(|(_, mapped)| mapped.to_owned())
 }
 
 fn image_bytes_area(bytes: &[u8]) -> u64 {
@@ -504,18 +498,6 @@ fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
         index += length;
     }
     None
-}
-
-fn first_markdown_image_target(markdown: &str) -> Option<String> {
-    let Ok(image_re) = Regex::new(r"!\[[^\]]*\]\(([^\s\)]+)") else {
-        return None;
-    };
-
-    image_re
-        .captures(markdown)
-        .and_then(|captures| captures.get(1))
-        .map(|capture| capture.as_str().trim().to_owned())
-        .filter(|target| !target.is_empty())
 }
 
 fn split_into_chapters(markdown: &str) -> Vec<(String, String)> {
@@ -1184,7 +1166,7 @@ mod tests {
     }
 
     #[test]
-    fn comic_image_resolution_falls_back_to_markdown_reference() {
+    fn comic_markdown_cannot_supply_a_missing_page_image() {
         let page = OcrPage {
             index: 1,
             markdown: String::from("![Page](../images/page-002.jpg)"),
@@ -1196,7 +1178,22 @@ mod tests {
             dimensions: None,
         };
 
-        let resolved = resolve_comic_page_image_path(&page, &HashMap::new(), &HashMap::new());
-        assert_eq!(resolved.as_deref(), Some("../images/page-002.jpg"));
+        let map = HashMap::from([(
+            String::from("other.jpg"),
+            String::from("../images/other.jpg"),
+        )]);
+        let areas = HashMap::new();
+        assert_eq!(resolve_comic_page_image_path(&page, &map, &areas), None);
+
+        let mut page = page;
+        page.markdown = "![Earlier page](other.jpg)".into();
+        assert_eq!(resolve_comic_page_image_path(&page, &map, &areas), None);
+
+        page.images.push(crate::models::OcrImage {
+            id: "other.jpg".into(),
+            image_base64: None,
+            extra: HashMap::new(),
+        });
+        assert_eq!(resolve_comic_page_image_path(&page, &map, &areas), None);
     }
 }
