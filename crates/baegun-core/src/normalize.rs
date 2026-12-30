@@ -9,6 +9,7 @@ use pulldown_cmark::{html, Options, Parser};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::LazyLock;
 
 pub fn normalize_to_rendered_book(
     payload: &MistralOcrResponse,
@@ -661,7 +662,16 @@ fn coalesce_boundaries(
             {
                 break;
             }
-            title = format!("{} {}", title.trim_end(), next.title.trim());
+            let separator = if chapter_like {
+                if title.ends_with(':') {
+                    " "
+                } else {
+                    ": "
+                }
+            } else {
+                " "
+            };
+            title = format!("{}{}{}", title.trim_end(), separator, next.title.trim());
             consumed_end = next.end_line;
             absorbed += 1;
         }
@@ -711,17 +721,21 @@ fn lines_between_are_blank(lines: &[&str], from: usize, to: usize) -> bool {
         .unwrap_or(false)
 }
 
-fn looks_like_chapter_number(title: &str) -> bool {
-    let patterns = [
+static CHAPTER_NUMBER_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    [
         r"(?i)^(?:chapter|part|book|section|kapitel|teil|chapitre|partie|cap[ií]tulo|capitolo|глава|часть)\s+(?:\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|first|second|third)\b",
         r"^(?:الفصل|الباب|الجزء)\s+\S+",
         r"^第\s*[0-9零一二三四五六七八九十百千]+\s*[章回节部篇]",
-    ];
-    patterns.iter().any(|pattern| {
-        Regex::new(pattern)
-            .map(|regex| regex.is_match(title.trim()))
-            .unwrap_or(false)
-    })
+    ]
+    .into_iter()
+    .filter_map(|pattern| Regex::new(pattern).ok())
+    .collect()
+});
+
+fn looks_like_chapter_number(title: &str) -> bool {
+    CHAPTER_NUMBER_PATTERNS
+        .iter()
+        .any(|regex| regex.is_match(title.trim()))
 }
 
 fn collect_chapter_line_boundaries(lines: &[&str]) -> Vec<ChapterBoundary> {
@@ -1131,6 +1145,17 @@ mod tests {
             .starts_with("# CHAPTER I: DOWN THE RABBIT-HOLE"));
         assert!(!chapters[0].1.contains("## DOWN THE RABBIT-HOLE"));
         assert!(chapters[0].1.contains("ALICE was beginning"));
+    }
+
+    #[test]
+    fn split_uses_colon_between_adjacent_part_and_chapter_headings() {
+        let markdown = "# PART ONE\n\n# CHAPTER I\n\nBody text.";
+
+        let chapters = split_into_chapters(markdown);
+        assert_eq!(chapters.len(), 1);
+        assert_eq!(chapters[0].0, "PART ONE: CHAPTER I");
+        assert!(chapters[0].1.starts_with("# PART ONE: CHAPTER I"));
+        assert!(chapters[0].1.contains("Body text."));
     }
 
     #[test]
