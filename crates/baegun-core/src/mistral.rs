@@ -180,10 +180,6 @@ fn perform_ocr_with_retries(
         "extract_header": cfg.extract_header,
         "extract_footer": cfg.extract_footer,
         "include_image_base64": true,
-        // Ask for book metadata in the same request, so most conversions do not
-        // need a separate (paid) chat completion call afterwards.
-        "document_annotation_format": metadata_annotation_format(),
-        "document_annotation_prompt": "Extract the book's own bibliographic metadata from the document. Prefer what is printed on the cover, title page and imprint over running headers, margin stamps, chapter headings or table-of-contents entries. Use null when a field is not evident.",
     });
 
     let mut attempt = 0_u32;
@@ -283,49 +279,13 @@ const MAX_METADATA_TEXT_CHARS: usize = 400;
 const MAX_DESCRIPTION_CHARS: usize = 1200;
 const MAX_SUBJECTS: usize = 8;
 
-fn metadata_annotation_format() -> Value {
-    let nullable_string = json!({
-        "type": ["string", "null"]
-    });
-    json!({
-        "type": "json_schema",
-        "json_schema": {
-            "name": "book_metadata",
-            "strict": true,
-            "schema": {
-                "type": "object",
-                "properties": {
-                    "title": nullable_string,
-                    "author": nullable_string,
-                    "publisher": nullable_string,
-                    "language": nullable_string,
-                    "description": nullable_string,
-                    "subjects": {
-                        "type": "array",
-                        "items": { "type": "string" }
-                    }
-                },
-                "required": [
-                    "title",
-                    "author",
-                    "publisher",
-                    "language",
-                    "description",
-                    "subjects"
-                ],
-                "additionalProperties": false
-            }
-        }
-    })
-}
-
 fn parse_generated_metadata(content: &str) -> Result<BookMetadata> {
     Ok(parse_metadata_json(content).unwrap_or_default())
 }
 
-/// Parses metadata from a JSON object embedded in text or returned as an OCR
-/// document annotation. Returns `None` when no JSON object can be found.
-pub(crate) fn parse_metadata_json(content: &str) -> Option<BookMetadata> {
+/// Parses metadata from a JSON object embedded in a generated reply.
+/// Returns `None` when no JSON object can be found.
+fn parse_metadata_json(content: &str) -> Option<BookMetadata> {
     let json_text = extract_json_object(content)?;
     let value = serde_json::from_str::<Value>(json_text).ok()?;
     if !value.is_object() {
@@ -410,8 +370,18 @@ fn fenced_json_object(content: &str) -> Option<&str> {
 }
 
 fn metadata_author(value: &Value) -> Option<String> {
-    let author = metadata_string(value, "author", MAX_METADATA_TEXT_CHARS)?;
-    let trimmed = strip_unknown_marker(&author);
+    let joined = match value.get("author")? {
+        Value::String(raw) => clean_metadata_value(raw)?,
+        Value::Array(items) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(clean_metadata_value)
+            .collect::<Vec<_>>()
+            .join(", "),
+        _ => return None,
+    };
+    let bounded = limit_chars(&joined, MAX_METADATA_TEXT_CHARS);
+    let trimmed = strip_unknown_marker(&bounded);
     clean_metadata_value(&trimmed)
 }
 
@@ -550,28 +520,28 @@ mod tests {
         let metadata = parse_metadata_json(
             r#"Here is the metadata you asked for:
 ```json
-{"title": ["A Title", "in two parts"], "author": "Jane Doe (unknown)", "publisher": 42, "language": "English", "description": "x", "subjects": "one; two, three"}
+{"title": ["A Title", "in two parts"], "author": ["M. Oduya", "L. Petrescu"], "publisher": 42, "language": "English", "description": "x", "subjects": "one; two, three"}
 ```
 I hope {this} helps!"#,
         )
         .expect("metadata JSON inside prose should parse");
 
         assert_eq!(metadata.title.as_deref(), Some("A Title in two parts"));
-        assert_eq!(metadata.author.as_deref(), Some("Jane Doe"));
+        assert_eq!(metadata.author.as_deref(), Some("M. Oduya, L. Petrescu"));
         assert_eq!(metadata.publisher, None);
         assert_eq!(metadata.description.as_deref(), Some("x"));
         assert_eq!(metadata.subjects, vec!["one", "two", "three"]);
     }
 
     #[test]
-    fn parses_document_annotation_with_nulls_and_strips_controls() {
+    fn strips_unknown_markers_and_controls_from_metadata() {
         let metadata = parse_metadata_json(
-            r#"{"title": "A\u0000 Title", "author": null, "publisher": null, "language": null, "description": null, "subjects": ["<i>", "&amp;"]}"#,
+            r#"{"title": "A\u0000 Title", "author": "Jane Doe (unknown)", "publisher": null, "language": null, "description": null, "subjects": ["<i>", "&amp;"]}"#,
         )
-        .expect("annotation JSON should parse");
+        .expect("metadata JSON should parse");
 
         assert_eq!(metadata.title.as_deref(), Some("A Title"));
-        assert_eq!(metadata.author, None);
+        assert_eq!(metadata.author.as_deref(), Some("Jane Doe"));
         assert_eq!(metadata.subjects, vec!["<i>", "&amp;"]);
         assert!(parse_metadata_json("not json at all").is_none());
     }

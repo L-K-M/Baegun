@@ -12,22 +12,19 @@ pub fn resolve_book_metadata(
 ) -> BookMetadata {
     let pdf_metadata = extract_pdf_metadata(pdf_bytes);
     let cover_metadata = infer_ocr_cover_metadata(ocr_payload);
-    let annotation_metadata = ocr_payload
-        .document_annotation
-        .as_deref()
-        .and_then(mistral::parse_metadata_json);
-    // An annotation was requested with the OCR call. Even an all-null annotation
-    // is an authoritative "nothing found", so do not pay for a second chat request.
-    let llm_metadata = if annotation_metadata.is_some() {
-        None
-    } else if missing_metadata(cfg, &pdf_metadata, &cover_metadata) {
+    let needs_llm = missing_metadata(cfg, &pdf_metadata, &cover_metadata);
+    let llm_metadata = if needs_llm {
         resolve_llm_metadata(cfg, ocr_payload, cache_key)
     } else {
         None
     };
-    let generated_metadata = annotation_metadata.or(llm_metadata).unwrap_or_default();
 
-    merge_metadata(cfg, pdf_metadata, cover_metadata, generated_metadata)
+    merge_metadata(
+        cfg,
+        pdf_metadata,
+        cover_metadata,
+        llm_metadata.unwrap_or_default(),
+    )
 }
 
 /// Returns LLM-generated metadata, reusing a cached result when available so that
@@ -494,11 +491,8 @@ fn xml_unescape(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        decode_pdf_string, extract_pdf_metadata, infer_ocr_cover_metadata, resolve_book_metadata,
-    };
-    use crate::models::{ConvertConfig, MistralOcrResponse, OcrPage, TableFormat};
-    use std::path::PathBuf;
+    use super::{decode_pdf_string, extract_pdf_metadata, infer_ocr_cover_metadata};
+    use crate::models::{MistralOcrResponse, OcrPage};
 
     #[test]
     fn extracts_pdf_info_metadata() {
@@ -545,71 +539,13 @@ endobj
     }
 
     #[test]
-    fn uses_ocr_document_annotation_without_a_second_request() {
-        let cfg = test_config();
-        let payload = MistralOcrResponse {
-            pages: vec![OcrPage {
-                index: 0,
-                markdown: "![Cover](cover.png)".to_string(),
-                images: Vec::new(),
-                tables: Vec::new(),
-                hyperlinks: Vec::new(),
-                header: None,
-                footer: None,
-                dimensions: None,
-            }],
-            document_annotation: Some(
-                r#"{"title":"Quiet Lanes","author":"M. Oduya, L. Petrescu","publisher":null,"language":"en","description":"A method.","subjects":["Traffic"]}"#
-                    .to_string(),
-            ),
-            model: None,
-            usage_info: None,
-        };
-
-        let metadata = resolve_book_metadata(&cfg, b"%PDF-1.4\n", &payload, "test-key");
-
-        assert_eq!(metadata.title.as_deref(), Some("Quiet Lanes"));
-        assert_eq!(metadata.author.as_deref(), Some("M. Oduya, L. Petrescu"));
-        assert_eq!(metadata.description.as_deref(), Some("A method."));
-        assert_eq!(metadata.subjects, vec!["Traffic"]);
-    }
-
-    #[test]
-    fn cached_payload_without_document_annotation_remains_readable() {
+    fn existing_cached_ocr_payload_remains_readable() {
         let payload: MistralOcrResponse = serde_json::from_str(
             r##"{"pages":[{"index":0,"markdown":"# Cached Book"}],"model":"mistral-ocr-latest"}"##,
         )
         .expect("older cached payload should deserialize");
 
-        assert!(payload.document_annotation.is_none());
         assert_eq!(payload.pages.len(), 1);
-    }
-
-    fn test_config() -> ConvertConfig {
-        ConvertConfig {
-            input_pdf: PathBuf::from("in.pdf"),
-            output_epub: PathBuf::from("out.epub"),
-            api_key: None,
-            model: "mistral-ocr-latest".to_string(),
-            title: None,
-            author: None,
-            language: "en".to_string(),
-            publisher: None,
-            table_format: TableFormat::Html,
-            extract_header: true,
-            extract_footer: true,
-            include_images: true,
-            comic_mode: false,
-            cache_dir: PathBuf::from(".cache"),
-            no_cache: true,
-            validate: false,
-            epubcheck_bin: "epubcheck".to_string(),
-            keep_remote_file: false,
-            fail_on_warn: false,
-            debug_dir: None,
-            quiet: true,
-            verbose: false,
-        }
     }
 
     fn ocr_payload(markdown: &str) -> MistralOcrResponse {
@@ -624,7 +560,6 @@ endobj
                 footer: None,
                 dimensions: None,
             }],
-            document_annotation: None,
             model: None,
             usage_info: None,
         }

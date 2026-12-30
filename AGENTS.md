@@ -122,7 +122,7 @@ Important types:
 Key modules:
 
 - `mistral.rs`: file upload + OCR request + retry + cleanup
-- `metadata.rs`: PDF metadata extraction + metadata merge + OCR annotation parsing + optional LLM fallback enrichment
+- `metadata.rs`: PDF metadata extraction + metadata merge + optional LLM enrichment
 - `cache.rs`: `.baegun-cache` SHA256-keyed OCR payload cache
 - `cbz.rs`: safe local CBZ inspection, ComicInfo parsing, image validation/order, and fixed-layout rendering
 - `normalize.rs`: placeholder replacement, chapterization, XHTML rendering
@@ -225,7 +225,7 @@ Request fields used:
 OCR payloads are expected to include `pages[]` with markdown + optional images/tables.
 Image payloads can arrive as raw base64 or `data:*;base64,...` data URIs and should be decoded in either shape.
 OCR image payloads are requested for all conversions so the first page image can be used as the EPUB cover, even when body image embedding is disabled.
-The OCR request includes a compact JSON document annotation schema so the OCR response carries title, author, publisher, language, description, and subjects alongside the pages. When that annotation is absent (for example in an older cached payload), cached OCR text can be sent to Mistral chat completions for best-effort metadata generation and the result is cached. Explicit config values take precedence. Parsing tolerates surrounding prose and wrong scalar types, strips XML control characters, and bounds description/subject lengths.
+When title/author/description/subjects are missing, cached OCR text can be sent to Mistral chat completions for best-effort EPUB metadata generation. Explicit config values take precedence, and cover/title-page OCR is preferred for title and author. Parsing tolerates surrounding prose and wrong scalar types, strips XML control characters, joins multi-part titles with spaces and author lists with commas, and bounds description/subject lengths.
 
 ## EPUB Packaging Rules
 
