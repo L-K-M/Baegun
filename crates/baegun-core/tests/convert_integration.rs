@@ -476,11 +476,11 @@ fn cbz_conversion_reports_transformed_and_skipped_pages() {
     assert!(summary
         .warnings
         .iter()
-        .any(|warning| warning.contains("01.bmp") && warning.contains("BMP")));
+        .any(|warning| warning.contains("1 BMP page") && warning.contains("converted to")));
     assert!(summary
         .warnings
         .iter()
-        .any(|warning| warning.contains("02.tif") && warning.contains("Skipped")));
+        .any(|warning| warning.contains("02.tif") && warning.contains("left out")));
 }
 
 #[test]

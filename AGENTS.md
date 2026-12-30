@@ -19,7 +19,7 @@ No Python runtime or Tk GUI remains in the main architecture.
 
 - PDF content is uploaded to Mistral OCR when cache is missed.
 - CBZ content is converted locally without Mistral, OCR, extraction, or cache use.
-- CBZ pages may be JPEG, PNG, GIF, WebP, or BMP; GIF/WebP/BMP become PNG or JPEG (PNG for transparency or smaller size), JPEG EXIF orientation is applied while keeping RGB ICC profiles, CMYK JPEG becomes RGB without the CMYK profile, and transformed or skipped pages are reported in `ConvertSummary.warnings`.
+- CBZ pages may be JPEG, PNG, GIF, WebP, or BMP; GIF/WebP/BMP become PNG or JPEG (PNG for transparency or smaller size), JPEG EXIF orientation is applied while keeping RGB ICC profiles, CMYK JPEG becomes RGB without the CMYK profile, and transformed or skipped pages are reported in `ConvertSummary.warnings` (conversions aggregated by kind, rotated/skipped page names capped at five plus a count).
 - OCR payloads are cached under `.baegun-cache` by default.
 - Use `--no-cache` for sensitive documents.
 - Uploaded OCR files are deleted by default unless `--keep-remote-file` is set.

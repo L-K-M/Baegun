@@ -94,7 +94,9 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize, Vec<
     let descriptors = inspect_archive(&mut archive)?;
     let mut comic_info = ComicInfo::default();
     let mut pages = Vec::new();
-    let mut warnings = Vec::new();
+    let mut conversions = Vec::<((&'static str, &'static str), usize)>::new();
+    let mut rotated_pages = Vec::new();
+    let mut skipped_pages = Vec::new();
     let mut total_expanded = 0_u64;
 
     for descriptor in descriptors {
@@ -111,8 +113,17 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize, Vec<
                                 "CBZ archive has more than {MAX_PAGES} image pages."
                             )));
                         }
-                        if let Some(note) = image.warning {
-                            warnings.push(format!("CBZ page '{}' was {note}.", descriptor.path));
+                        if let Some(conversion) = image.conversion {
+                            if let Some((_, count)) =
+                                conversions.iter_mut().find(|(kind, _)| *kind == conversion)
+                            {
+                                *count += 1;
+                            } else {
+                                conversions.push((conversion, 1));
+                            }
+                        }
+                        if image.rotated {
+                            rotated_pages.push(descriptor.path.clone());
                         }
                         pages.push(ComicPage {
                             source_index: descriptor.index,
@@ -130,11 +141,8 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize, Vec<
                             descriptor.path
                         )))
                     }
-                    Err(reason) if has_other_image_extension(&descriptor.path) => {
-                        warnings.push(format!(
-                            "Skipped CBZ image '{}' with an unsupported format: {reason}.",
-                            descriptor.path
-                        ));
+                    Err(_reason) if has_other_image_extension(&descriptor.path) => {
+                        skipped_pages.push(descriptor.path.clone());
                     }
                     Err(_) => {}
                 }
@@ -157,6 +165,37 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize, Vec<
     if pages.is_empty() {
         return Err(BaegunError::bad_args(
             "ComicInfo.xml marks every CBZ image page as deleted.",
+        ));
+    }
+    let mut warnings = Vec::new();
+    for ((from, to), count) in conversions {
+        let (subject, verb) = if count == 1 {
+            (format!("1 {from} page"), "was")
+        } else {
+            (format!("{count} {from} pages"), "were")
+        };
+        warnings.push(format!("{subject} {verb} converted to {to}."));
+    }
+    if !rotated_pages.is_empty() {
+        let (subject, verb) = if rotated_pages.len() == 1 {
+            ("CBZ page", "was")
+        } else {
+            ("CBZ pages", "were")
+        };
+        warnings.push(format!(
+            "{subject} {verb} rotated upright from EXIF orientation: {}.",
+            limited_name_list(&rotated_pages)
+        ));
+    }
+    if !skipped_pages.is_empty() {
+        let (subject, verb) = if skipped_pages.len() == 1 {
+            ("unsupported CBZ image page", "was")
+        } else {
+            ("unsupported CBZ image pages", "were")
+        };
+        warnings.push(format!(
+            "{subject} {verb} left out: {}.",
+            limited_name_list(&skipped_pages)
         ));
     }
     let page_count = pages.len();
@@ -319,6 +358,19 @@ fn has_image_extension(path: &str) -> bool {
                 || extension.eq_ignore_ascii_case("webp")
                 || extension.eq_ignore_ascii_case("bmp")
         })
+}
+
+fn limited_name_list(names: &[String]) -> String {
+    let shown = names
+        .iter()
+        .take(5)
+        .map(|name| format!("'{name}'"))
+        .collect::<Vec<_>>();
+    let mut text = shown.join(", ");
+    if names.len() > shown.len() {
+        text.push_str(&format!(" and {} more", names.len() - shown.len()));
+    }
+    text
 }
 
 fn has_other_image_extension(path: &str) -> bool {
@@ -844,8 +896,8 @@ fn xml_escape(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_comic_info_pages, natural_path_cmp, parse_comic_info, validate_observed_limits,
-        ComicPage, MAX_COMPRESSION_RATIO,
+        apply_comic_info_pages, limited_name_list, natural_path_cmp, parse_comic_info,
+        validate_observed_limits, ComicPage, MAX_COMPRESSION_RATIO,
     };
     use std::cmp::Ordering;
 
@@ -918,6 +970,17 @@ mod tests {
         let xml = br#"<!DOCTYPE ComicInfo SYSTEM "https://example.com/comic.dtd"><ComicInfo/>"#;
         let error = parse_comic_info(xml).expect_err("DTD must be rejected");
         assert!(error.message.contains("DTD"));
+    }
+
+    #[test]
+    fn warning_name_list_is_capped_at_five() {
+        let names = (1..=7)
+            .map(|index| format!("page-{index}.jpg"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            limited_name_list(&names),
+            "'page-1.jpg', 'page-2.jpg', 'page-3.jpg', 'page-4.jpg', 'page-5.jpg' and 2 more"
+        );
     }
 
     #[test]

@@ -21,7 +21,8 @@ pub(crate) struct PreparedImage {
     pub width: u32,
     pub height: u32,
     pub bytes: Vec<u8>,
-    pub warning: Option<String>,
+    pub conversion: Option<(&'static str, &'static str)>,
+    pub rotated: bool,
 }
 
 pub(crate) fn prepare_page(mut bytes: Vec<u8>) -> std::result::Result<PreparedImage, String> {
@@ -84,7 +85,8 @@ fn prepare_png(bytes: Vec<u8>) -> std::result::Result<PreparedImage, String> {
         width,
         height,
         bytes,
-        warning: None,
+        conversion: None,
+        rotated: false,
     })
 }
 
@@ -117,7 +119,8 @@ fn prepare_jpeg(bytes: Vec<u8>) -> std::result::Result<PreparedImage, String> {
             width,
             height,
             bytes,
-            warning: None,
+            conversion: None,
+            rotated: false,
         });
     }
 
@@ -140,15 +143,9 @@ fn prepare_jpeg(bytes: Vec<u8>) -> std::result::Result<PreparedImage, String> {
     let icc_profile = if is_cmyk { None } else { icc_profile };
     let output = encode_jpeg(&image, icc_profile.as_deref())?;
 
-    let mut notes = Vec::new();
-    if orientation != Orientation::NoTransforms {
-        notes.push("rotated upright from its EXIF orientation");
-    }
-    if is_cmyk {
-        notes.push("converted from CMYK to RGB");
-    }
     Ok(PreparedImage {
-        warning: Some(notes.join(" and ")),
+        conversion: is_cmyk.then_some(("CMYK JPEG", "RGB")),
+        rotated: orientation != Orientation::NoTransforms,
         ..output
     })
 }
@@ -156,7 +153,7 @@ fn prepare_jpeg(bytes: Vec<u8>) -> std::result::Result<PreparedImage, String> {
 fn transcode_with_image(
     mut bytes: Vec<u8>,
     format: ImageFormat,
-    label: &str,
+    label: &'static str,
 ) -> std::result::Result<PreparedImage, String> {
     let mut reader = ImageReader::with_format(Cursor::new(bytes.as_slice()), format);
     reader.limits(decoder_limits());
@@ -189,7 +186,8 @@ fn transcode_with_image(
                     width: image.width(),
                     height: image.height(),
                     bytes: png_bytes,
-                    warning: None,
+                    conversion: None,
+                    rotated: false,
                 },
                 "PNG",
             )
@@ -202,12 +200,13 @@ fn transcode_with_image(
                 width: image.width(),
                 height: image.height(),
                 bytes: png_bytes,
-                warning: None,
+                conversion: None,
+                rotated: false,
             },
             "PNG",
         )
     };
-    prepared.warning = Some(format!("converted from {label} to {output_label}"));
+    prepared.conversion = Some((label, output_label));
     Ok(prepared)
 }
 
@@ -249,7 +248,8 @@ fn encode_jpeg(
         width,
         height,
         bytes,
-        warning: None,
+        conversion: None,
+        rotated: false,
     })
 }
 
@@ -457,10 +457,7 @@ mod tests {
         let prepared = prepare_page(webp).expect("photo WebP should prepare");
         assert_eq!(prepared.media_type, "image/jpeg");
         assert_eq!(prepared.extension, "jpg");
-        assert_eq!(
-            prepared.warning.as_deref(),
-            Some("converted from WebP to JPEG")
-        );
+        assert_eq!(prepared.conversion, Some(("WebP", "JPEG")));
 
         let mut drawn = RgbImage::from_pixel(96, 64, Rgb([255, 255, 255]));
         for x in 0..96 {
@@ -473,10 +470,7 @@ mod tests {
         let prepared = prepare_page(bmp).expect("drawn BMP should prepare");
         assert_eq!(prepared.media_type, "image/png");
         assert_eq!(prepared.extension, "png");
-        assert_eq!(
-            prepared.warning.as_deref(),
-            Some("converted from BMP to PNG")
-        );
+        assert_eq!(prepared.conversion, Some(("BMP", "PNG")));
     }
 
     #[test]
@@ -505,10 +499,7 @@ mod tests {
             .expect("profile should be readable")
             .expect("profile should be present");
         assert_eq!(kept, profile);
-        assert_eq!(
-            prepared.warning.as_deref(),
-            Some("rotated upright from its EXIF orientation")
-        );
+        assert!(prepared.rotated);
     }
 
     #[test]
