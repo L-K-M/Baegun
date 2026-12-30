@@ -2,6 +2,7 @@ mod cache;
 mod cbz;
 mod epub;
 mod errors;
+mod inspect;
 mod metadata;
 mod mistral;
 mod models;
@@ -10,6 +11,7 @@ mod output;
 mod validate;
 
 pub use errors::{BaegunError, ErrorKind, Result};
+pub use inspect::{estimate_pdf_page_count, probe_pdf_ocr_plan, OcrPlanProbe};
 pub use models::{
     BookMetadata, ConvertConfig, ConvertProgress, ConvertStage, ConvertSummary, MistralOcrResponse,
     OcrImage, OcrPage, OcrTable, PageProgressionDirection, SourceFormat, TableFormat,
@@ -135,6 +137,7 @@ where
 
     let (mut input_file, source_identity) =
         output::open_source_distinct_from_destination(&cfg.input_pdf, &cfg.output_epub)?;
+    output::preflight_destination(&source_identity, &cfg.input_pdf, &cfg.output_epub)?;
     let mut pdf_bytes = Vec::new();
     input_file.read_to_end(&mut pdf_bytes).map_err(|error| {
         BaegunError::internal(format!(

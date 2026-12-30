@@ -97,12 +97,18 @@ Common options:
 | `--epubcheck-bin TEXT` | Path or command name for the epubcheck executable. Default: `epubcheck`. |
 | `--debug-dir PATH` | Write intermediate PDF pipeline artifacts (OCR JSON and markdown) to this directory. |
 | `--keep-remote-file` | PDF-only: do not delete the uploaded file from the Mistral files API after OCR. |
-| `--delete-source` | Delete the source book after a successful conversion. Skipped for files that fail. |
+| `--delete-source` | Delete the source book after a successful conversion. Skipped for files that fail and for skipped books. A deletion failure is an error (nonzero exit). |
 | `--fail-on-warn` | Treat epubcheck warnings as errors (exit code 6). |
-| `--quiet` | Suppress all non-error output. |
-| `--verbose` | Print extra diagnostic information during conversion. |
+| `--skip-existing` | Batch only: skip books whose target EPUB already exists. Useful for resuming an interrupted shelf. |
+| `--dry-run` | Print a plan (each book, output path, local/cached OCR page count, estimated paid OCR pages) without uploading or writing anything. |
+| `--jobs N` | Batch only: convert up to N books at once (1-8, default 1). |
+| `--json` | Print JSON Lines: one object per book, plus one summary object for a batch. Human diagnostics stay on stderr. |
+| `--quiet` | Suppress all non-error output. Cannot be combined with `--verbose`. |
+| `--verbose` | Print resolved settings, per-stage progress, timings and validation/scan diagnostics on stderr. |
 
-Input type is selected from a case-insensitive `.pdf` or `.cbz` extension and validated against the file signature. `convert-batch` discovers both formats, preserves relative folder structure for recursive runs (for example `input/nested/a.cbz` -> `output/nested/a.epub`), and suffixes case-insensitive output-name collisions. A PDF only needs an API key on an OCR cache miss; CBZ never uses OCR or the cache.
+Input type is selected from a case-insensitive `.pdf` or `.cbz` extension and validated against the file signature. `convert-batch` discovers both formats, preserves relative folder structure for recursive runs (for example `input/nested/a.cbz` -> `output/nested/a.epub`), and suffixes case-insensitive output-name collisions. A PDF only needs an API key on an OCR cache miss; CBZ never uses OCR or the cache. Recursive scans do not follow symbolic links (directory links, linked book files and link cycles are skipped with a warning on stderr); unreadable subfolders are skipped with a warning instead of aborting the whole shelf, and `--delete-source` only removes regular files inside the input tree. PDF destinations are checked for writability, directory collisions and source identity before any cache or network work. Batch exits nonzero when any conversion or source deletion fails; the exit code is the kind of the first failure in input order.
+
+A dry run (`--dry-run`) reads local files and the OCR cache only. It reports each book's planned action, whether its OCR payload is cached, the estimated number of OCR pages to upload (from the cached payload or a local page-count scan) and whether an API key is needed. `--jobs` reports progress as books finish; the final summary stays deterministic. `--skip-existing` treats an existing regular file at the target path as done and leaves it untouched, even when it is invalid.
 
 CBZ archives are read in place without extraction. Baegun rejects encrypted entries, symlinks and other non-regular entries, unsafe paths, duplicate root `ComicInfo.xml`, malformed supported images, excessive entry/page counts, entries over 100 MiB actually expanded, archives over 2 GiB actually expanded, and observed expansion ratios over 1000:1. Reads are bounded independently of declared expanded sizes and accepted entries are consumed through EOF so ZIP CRC checks run. Images are capped at 100,000 pixels per axis, 100 million total pixels, and 512 MiB decoded output. Directories, `__MACOSX`, `.DS_Store`, `Thumbs.db`, and Apple resource forks are ignored.
 

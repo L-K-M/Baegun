@@ -158,10 +158,14 @@ Notable options:
 - `--keep-remote-file`
 - `--delete-source`
 - `--fail-on-warn`
+- `--skip-existing` (batch: skip books whose target EPUB already exists)
+- `--dry-run` (plan only; no upload, cache or output writes)
+- `--jobs N` (batch: 1-8 books at once, default 1)
+- `--json` (JSON Lines: one object per book, plus summary for batch)
 - `--quiet`
 - `--verbose`
 
-`INPUT` accepts PDF or CBZ. Batch mode discovers both. CBZ requires no API key and does not use PDF OCR/cache options. `--comic` is PDF-only and is rejected for CBZ.
+`INPUT` accepts PDF or CBZ. Batch mode discovers both. CBZ requires no API key and does not use PDF OCR/cache options. `--comic` is PDF-only and is rejected for CBZ. Recursive discovery does not follow symlinks, skips unreadable subfolders with a warning, and only deletes source files inside the input tree. `--quiet` with `--verbose` is rejected. A batch exits nonzero if a conversion or source deletion fails. PDF destinations are preflighted (writable parent, not a directory, source identity) before cache or OCR work.
 
 Exit code mapping:
 

@@ -81,6 +81,37 @@ pub(crate) fn ensure_destination_is_distinct(
     Ok(())
 }
 
+/// Rejects unsafe destinations and proves the destination directory is writable
+/// before paid or expensive work starts. The probe file is removed immediately.
+pub(crate) fn preflight_destination(
+    source_identity: &Handle,
+    source_path: &Path,
+    destination_path: &Path,
+) -> Result<()> {
+    ensure_destination_is_distinct(source_identity, source_path, destination_path)?;
+
+    match fs::metadata(destination_path) {
+        Ok(metadata) if metadata.is_dir() => {
+            return Err(BaegunError::epub(format!(
+                "Output path is a directory: {}",
+                destination_path.display()
+            )));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(BaegunError::epub(format!(
+                "Failed inspecting output path '{}': {error}",
+                destination_path.display()
+            )));
+        }
+    }
+
+    let probe = AtomicOutput::create(destination_path)?;
+    drop(probe);
+    Ok(())
+}
+
 pub(crate) struct AtomicOutput {
     destination: PathBuf,
     temporary: NamedTempFile,
