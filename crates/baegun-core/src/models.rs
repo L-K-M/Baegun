@@ -145,6 +145,7 @@ pub struct RenderedBook {
     pub cover_image: Option<String>,
     pub fixed_layout: bool,
     pub page_progression_direction: PageProgressionDirection,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,6 +195,7 @@ pub struct ConvertSummary {
     pub images: usize,
     pub cache_hit: bool,
     pub validation: Option<ValidationResult>,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

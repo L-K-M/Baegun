@@ -288,6 +288,7 @@ where
         images: rendered.images.len(),
         cache_hit,
         validation,
+        warnings: rendered.warnings,
     };
 
     emit_progress(
@@ -361,6 +362,7 @@ where
         images: rendered.images.len(),
         cache_hit: false,
         validation,
+        warnings: rendered.warnings,
     };
     emit_progress(
         &mut on_progress,

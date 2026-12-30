@@ -64,6 +64,7 @@ fn converts_cached_ocr_fixture_to_epub() {
     assert_eq!(summary.pages_processed, 2);
     assert_eq!(summary.chapters, 2);
     assert_eq!(summary.images, 1);
+    assert!(summary.warnings.is_empty());
     assert_eq!(summary.output_path, output_epub);
 
     let mut archive = ZipArchive::new(File::open(&summary.output_path).expect("epub should exist"))
@@ -137,6 +138,52 @@ fn disabled_body_images_still_uses_first_page_image_as_cover() {
     let content_opf = read_zip_entry(&mut archive, "OEBPS/content.opf");
     assert!(content_opf.contains("properties=\"cover-image\""));
     assert!(content_opf.contains("href=\"images/img-cover.png\""));
+}
+
+#[test]
+fn conversion_summary_reports_skipped_ocr_images() {
+    let workspace = TestWorkspace::new("skipped-image-warning");
+    let input_pdf = workspace.path("input/book.pdf");
+    let output_epub = workspace.path("output/book.epub");
+    let cache_dir = workspace.path("cache");
+
+    if let Some(parent) = input_pdf.parent() {
+        fs::create_dir_all(parent).expect("input directory should be created");
+    }
+
+    let pdf_bytes = b"%PDF-1.4\n% Baegun warning fixture\n";
+    fs::write(&input_pdf, pdf_bytes).expect("input PDF fixture should be written");
+
+    let cfg = fixture_config(input_pdf.clone(), output_epub, cache_dir);
+    seed_cache_json(
+        &cfg,
+        pdf_bytes,
+        r##"{
+  "pages": [
+    {
+      "index": 0,
+      "markdown": "# Chapter One\n\n![bad](bad.jpeg)\n\n![ok](ok.png)",
+      "images": [
+        { "id": "bad.jpeg", "image_base64": "@@@not base64@@@" },
+        {
+          "id": "ok.png",
+          "image_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII="
+        }
+      ]
+    }
+  ]
+}"##,
+    );
+
+    let summary = convert_pdf_to_epub(&cfg).expect("cached fixture conversion should succeed");
+    assert_eq!(summary.images, 1);
+    assert_eq!(
+        summary.warnings,
+        vec![
+            "Skipped 1 OCR picture on page 1: missing, invalid, or unsupported image data."
+                .to_string()
+        ]
+    );
 }
 
 #[test]

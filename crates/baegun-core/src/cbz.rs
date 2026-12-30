@@ -805,6 +805,7 @@ fn render_book(
         } else {
             PageProgressionDirection::LeftToRight
         },
+        warnings: Vec::new(),
     }
 }
 

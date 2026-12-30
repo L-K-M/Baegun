@@ -12,7 +12,6 @@ use std::path::Path;
 
 const MAX_OCR_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_OCR_IMAGE_ENCODED_BYTES: usize = 90 * 1024 * 1024;
-const MAX_OCR_TOTAL_IMAGE_BYTES: usize = 512 * 1024 * 1024;
 
 pub fn normalize_to_rendered_book(
     payload: &MistralOcrResponse,
@@ -109,6 +108,7 @@ pub fn normalize_to_rendered_book(
         cover_image: extracted_images.cover_image,
         fixed_layout: false,
         page_progression_direction: PageProgressionDirection::LeftToRight,
+        warnings: extracted_images.warnings,
     })
 }
 
@@ -180,6 +180,7 @@ fn normalize_comic_to_rendered_book(
         cover_image: extracted_images.cover_image,
         fixed_layout: false,
         page_progression_direction: PageProgressionDirection::LeftToRight,
+        warnings: extracted_images.warnings,
     })
 }
 
@@ -187,6 +188,7 @@ struct ExtractedImages {
     images: Vec<ImageAsset>,
     page_maps: HashMap<usize, HashMap<String, String>>,
     cover_image: Option<String>,
+    warnings: Vec<String>,
 }
 
 fn extract_images(pages: &[OcrPage], include_images: bool) -> Result<ExtractedImages> {
@@ -196,48 +198,58 @@ fn extract_images(pages: &[OcrPage], include_images: bool) -> Result<ExtractedIm
     let mut page_maps: HashMap<usize, HashMap<String, String>> = HashMap::new();
     let mut cover_image = None;
     let mut used_filenames = HashSet::new();
-    let mut total_decoded_bytes = 0_usize;
+    let mut skipped_count = 0_usize;
+    let mut skipped_pages: Vec<usize> = Vec::new();
 
     for page in pages {
         let mut seen_placeholders = HashSet::new();
+        let mut unresolved_ids = HashSet::new();
 
         for (index, image) in page.images.iter().enumerate() {
             if seen_placeholders.contains(&image.id) {
                 continue;
             }
 
-            let Some(encoded) = image.image_base64.as_deref() else {
-                continue;
-            };
-
             let is_cover_candidate = cover_image.is_none() && Some(page.index) == first_page_index;
             if !include_images && !is_cover_candidate {
                 continue;
             }
 
+            let Some(encoded) = image.image_base64.as_deref() else {
+                if include_images {
+                    unresolved_ids.insert(image.id.clone());
+                }
+                continue;
+            };
+
             if encoded.len() > MAX_OCR_IMAGE_ENCODED_BYTES {
+                if include_images {
+                    unresolved_ids.insert(image.id.clone());
+                }
                 continue;
             }
 
             let Ok(bytes) = decode_ocr_image_base64(encoded) else {
+                if include_images {
+                    unresolved_ids.insert(image.id.clone());
+                }
                 continue;
             };
             if bytes.is_empty() || bytes.len() > MAX_OCR_IMAGE_BYTES {
+                if include_images {
+                    unresolved_ids.insert(image.id.clone());
+                }
                 continue;
             }
 
             // Only accept raster formats that we can identify and decode. The OCR
             // filename and data-URI type are untrusted hints, not authority.
             let Ok((media_type, extension, _, _)) = crate::cbz::inspect_image(&bytes) else {
+                if include_images {
+                    unresolved_ids.insert(image.id.clone());
+                }
                 continue;
             };
-            let Some(new_total) = total_decoded_bytes.checked_add(bytes.len()) else {
-                continue;
-            };
-            if new_total > MAX_OCR_TOTAL_IMAGE_BYTES {
-                continue;
-            }
-            total_decoded_bytes = new_total;
 
             let file_name =
                 unique_asset_name(&image.id, page.index, index, extension, &mut used_filenames);
@@ -252,6 +264,7 @@ fn extract_images(pages: &[OcrPage], include_images: bool) -> Result<ExtractedIm
                 cover_image = Some(file_name.clone());
             }
             seen_placeholders.insert(image.id.clone());
+            unresolved_ids.remove(&image.id);
 
             images.push(ImageAsset {
                 file_name,
@@ -259,12 +272,44 @@ fn extract_images(pages: &[OcrPage], include_images: bool) -> Result<ExtractedIm
                 bytes,
             });
         }
+
+        if !unresolved_ids.is_empty() {
+            skipped_count += unresolved_ids.len();
+            let page_number = page.index + 1;
+            if skipped_pages.last().copied() != Some(page_number) {
+                skipped_pages.push(page_number);
+            }
+        }
     }
+
+    let warnings = if skipped_count == 0 {
+        Vec::new()
+    } else {
+        let pictures = if skipped_count == 1 {
+            "picture"
+        } else {
+            "pictures"
+        };
+        let pages_word = if skipped_pages.len() == 1 {
+            "page"
+        } else {
+            "pages"
+        };
+        let page_list = skipped_pages
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        vec![format!(
+            "Skipped {skipped_count} OCR {pictures} on {pages_word} {page_list}: missing, invalid, or unsupported image data."
+        )]
+    };
 
     Ok(ExtractedImages {
         images,
         page_maps,
         cover_image,
+        warnings,
     })
 }
 
@@ -1074,6 +1119,7 @@ mod tests {
 
         let extracted = extract_images(&pages, true).expect("images should be extracted");
         assert_eq!(extracted.images.len(), 2);
+        assert!(extracted.warnings.is_empty());
         assert_eq!(extracted.images[0].media_type, "image/png");
         assert_eq!(extracted.images[1].media_type, "image/png");
         assert_ne!(extracted.images[0].file_name, extracted.images[1].file_name);
@@ -1123,6 +1169,13 @@ mod tests {
         assert_eq!(extracted.images.len(), 1);
         assert_eq!(extracted.images[0].file_name, "img-good.png");
         assert_eq!(extracted.cover_image.as_deref(), Some("img-good.png"));
+        assert_eq!(
+            extracted.warnings,
+            vec![
+                "Skipped 3 OCR pictures on page 3: missing, invalid, or unsupported image data."
+                    .to_string()
+            ]
+        );
 
         let markdown =
             replace_image_placeholders(page.markdown.clone(), extracted.page_maps.get(&page.index));
@@ -1131,6 +1184,46 @@ mod tests {
         assert!(!markdown.contains("img-svg"));
         assert!(!markdown.contains("img-missing"));
         assert!(!markdown.contains("img-99"));
+    }
+
+    #[test]
+    fn skipped_image_warning_lists_count_and_all_affected_pages() {
+        let bad_page_one = page_with_images(
+            0,
+            "# One",
+            vec![OcrImage {
+                id: "img-bad.jpeg".to_string(),
+                image_base64: Some("@@@not base64@@@".to_string()),
+                extra: HashMap::new(),
+            }],
+        );
+        let good_page = page_with_images(1, "# Two", Vec::new());
+        let bad_page_three = page_with_images(
+            2,
+            "# Three",
+            vec![
+                OcrImage {
+                    id: "img-missing.jpeg".to_string(),
+                    image_base64: None,
+                    extra: HashMap::new(),
+                },
+                OcrImage {
+                    id: "img-other.jpeg".to_string(),
+                    image_base64: Some("data:image/svg+xml;base64,PHN2Zy8+".to_string()),
+                    extra: HashMap::new(),
+                },
+            ],
+        );
+
+        let extracted = extract_images(&[bad_page_one, good_page, bad_page_three], true)
+            .expect("bad images must not abort extraction");
+        assert_eq!(
+            extracted.warnings,
+            vec![
+                "Skipped 3 OCR pictures on pages 1, 3: missing, invalid, or unsupported image data."
+                    .to_string()
+            ]
+        );
     }
 
     #[test]
