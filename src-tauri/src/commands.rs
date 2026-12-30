@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 use tauri::{Emitter, Manager};
 
 const CONVERT_PROGRESS_EVENT: &str = "baegun://convert-progress";
+const MAX_FOLDER_DEPTH: usize = 16;
+const MAX_FOLDER_ENTRIES: usize = 20_000;
+const MAX_FOLDER_BOOKS: usize = 2_000;
 
 #[derive(Debug, Deserialize)]
 pub struct ConvertRequest {
@@ -173,6 +176,98 @@ pub async fn is_directory(path: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
+pub fn list_books(directory: String) -> Result<Vec<String>, String> {
+    let root = PathBuf::from(directory);
+    let metadata = std::fs::symlink_metadata(&root)
+        .map_err(|error| format!("Cannot open folder '{}': {error}", root.display()))?;
+
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(format!("'{}' is not a folder.", root.display()));
+    }
+
+    list_books_in_folder(&root)
+}
+
+fn list_books_in_folder(root: &Path) -> Result<Vec<String>, String> {
+    let mut books = Vec::new();
+    let mut entries_seen = 0usize;
+    let mut folders = vec![(root.to_path_buf(), 0usize)];
+
+    while let Some((folder, depth)) = folders.pop() {
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) if depth == 0 => {
+                return Err(format!(
+                    "Cannot read folder '{}': {error}",
+                    folder.display()
+                ));
+            }
+            Err(_) => continue,
+        };
+
+        for entry in entries {
+            entries_seen += 1;
+            if entries_seen > MAX_FOLDER_ENTRIES {
+                return Err(format!(
+                    "Folder has more than {MAX_FOLDER_ENTRIES} entries; add a subfolder instead."
+                ));
+            }
+
+            let Ok(entry) = entry else { continue };
+            let name = entry.file_name();
+            let name_text = name.to_string_lossy();
+            if name_text.starts_with('.') || name_text == "__MACOSX" {
+                continue;
+            }
+
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+
+            let path = entry.path();
+            if file_type.is_dir() {
+                if depth < MAX_FOLDER_DEPTH {
+                    folders.push((path, depth + 1));
+                }
+                continue;
+            }
+
+            if !file_type.is_file() || !is_book_path(&path) {
+                continue;
+            }
+
+            let Some(path_text) = path.to_str() else {
+                continue;
+            };
+            books.push(path_text.to_owned());
+            if books.len() > MAX_FOLDER_BOOKS {
+                return Err(format!(
+                    "Folder has more than {MAX_FOLDER_BOOKS} books; add a subfolder instead."
+                ));
+            }
+        }
+    }
+
+    books.sort_by(|left, right| {
+        left.to_lowercase()
+            .cmp(&right.to_lowercase())
+            .then_with(|| left.cmp(right))
+    });
+    Ok(books)
+}
+
+fn is_book_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("pdf") || extension.eq_ignore_ascii_case("cbz")
+        })
+}
+
+#[tauri::command]
 pub fn get_system_colors() -> Result<crate::system_colors::SystemColors, String> {
     Ok(crate::system_colors::get_system_colors())
 }
@@ -277,5 +372,67 @@ fn command_names(command: &str) -> Vec<String> {
             }
         }
         names
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temporary_folder(name: &str) -> PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let folder = std::env::temp_dir().join(format!(
+            "baegun-list-books-{name}-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&folder).expect("create temporary folder");
+        folder
+    }
+
+    #[test]
+    fn list_books_collects_supported_books_recursively_and_skips_noise() {
+        let root = temporary_folder("nested");
+        std::fs::create_dir_all(root.join("sub")).expect("create subfolder");
+        std::fs::write(root.join("first.pdf"), b"x").expect("write pdf");
+        std::fs::write(root.join("sub").join("SECOND.CBZ"), b"x").expect("write cbz");
+        std::fs::write(root.join("notes.txt"), b"x").expect("write notes");
+        std::fs::write(root.join(".hidden.pdf"), b"x").expect("write hidden pdf");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("first.pdf"), root.join("link.pdf"))
+            .expect("create symlink");
+
+        let books = list_books_in_folder(&root).expect("list books");
+        let names: Vec<String> = books
+            .iter()
+            .map(|path| {
+                Path::new(path)
+                    .file_name()
+                    .expect("file name")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+
+        assert_eq!(
+            names,
+            vec![String::from("first.pdf"), String::from("SECOND.CBZ")]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn list_books_rejects_a_file() {
+        let root = temporary_folder("file");
+        let file = root.join("book.pdf");
+        std::fs::write(&file, b"x").expect("write file");
+
+        let error =
+            list_books(file.to_string_lossy().into_owned()).expect_err("file is not a folder");
+        assert!(error.contains("is not a folder"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

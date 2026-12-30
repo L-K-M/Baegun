@@ -29,7 +29,7 @@ No Python runtime or Tk GUI remains in the main architecture.
 - The desktop app Settings dialog includes a shortcut link to the Mistral API key page.
 - After at least one successful conversion, the desktop app can open the selected target output folder.
 - During desktop conversions, backend stage progress events are emitted and shown in the progress modal. PDF uses input, OCR, normalize, package, optional validate, and complete; CBZ omits OCR/cache work.
-- The desktop queue supports per-file removal, and the progress modal includes a cancel button that stops after the current in-flight file.
+- The desktop queue supports per-file removal, and the progress modal includes a cancel button that stops after the current in-flight file. Dropping a folder adds its PDF/CBZ books recursively (bounded, symlinks and hidden entries skipped, via `list_books`); dropping a folder on the output field sets the output directory.
 - EPUB output marks the first extracted image from the first PDF page as the cover image.
 - EPUB metadata is resolved from explicit config, cover/title-page OCR text, PDF metadata, and best-effort Mistral LLM generation from OCR content when needed.
 - CBZ metadata is parsed locally from one bounded root `ComicInfo.xml`; explicit config wins. Deleted page records are filtered, and only `Manga=YesAndRightToLeft` enables RTL.

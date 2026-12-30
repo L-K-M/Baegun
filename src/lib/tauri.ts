@@ -25,6 +25,10 @@ export class TauriService {
     return await invoke('is_directory', { path });
   }
 
+  static async listBooks(directory: string): Promise<string[]> {
+    return await invoke('list_books', { directory });
+  }
+
   static async getSystemColors(): Promise<SystemColors> {
     return await invoke('get_system_colors');
   }

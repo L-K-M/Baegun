@@ -76,6 +76,8 @@
   let isDropActive = false;
   let showSettingsDialog = false;
   let outputDirDropArmed = false;
+  let outputDropElement: HTMLElement | null = null;
+  let windowScaleFactor = 1;
   let activeJobPath: string | null = null;
   let cancelRequested = false;
   let settingsLoaded = false;
@@ -178,6 +180,7 @@
     loadPersistedSettings();
     settingsLoaded = true;
     void loadSystemColors();
+    void loadWindowScaleFactor();
 
     const unlistenFocus = appWindow.onFocusChanged(({ payload }) => {
       windowFocused = payload;
@@ -188,12 +191,13 @@
     });
 
     const unlistenDrop = appWindow.onDragDropEvent((event: any) => {
-      const eventType = event?.payload?.type;
+      const payload = event?.payload;
+      const eventType = payload?.type;
 
       if (eventType === 'enter' || eventType === 'over') {
-        if (!outputDirDropArmed) {
-          isDropActive = true;
-        }
+        const overOutputFolder = isDropOverOutputTarget(payload?.position);
+        outputDirDropArmed = overOutputFolder;
+        isDropActive = !overOutputFolder;
         return;
       }
 
@@ -204,7 +208,7 @@
       }
 
       if (eventType === 'drop') {
-        const droppedPaths = (event.payload.paths as string[]) ?? [];
+        const droppedPaths = (payload.paths as string[]) ?? [];
         const droppedOnOutputDirectory = outputDirDropArmed;
 
         isDropActive = false;
@@ -215,7 +219,7 @@
           return;
         }
 
-        addPaths(droppedPaths);
+        void addDroppedPaths(droppedPaths);
       }
     });
 
@@ -234,12 +238,36 @@
     }
   }
 
+  async function loadWindowScaleFactor() {
+    try {
+      windowScaleFactor = await appWindow.scaleFactor();
+    } catch {
+      windowScaleFactor = 1;
+    }
+  }
+
+  function isDropOverOutputTarget(position: { x: number; y: number } | undefined): boolean {
+    if (!position || !outputDropElement) {
+      return false;
+    }
+
+    const scale = windowScaleFactor || 1;
+    const x = position.x / scale;
+    const y = position.y / scale;
+    const rect = outputDropElement.getBoundingClientRect();
+    return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+  }
+
   async function chooseBookFiles() {
-    const selected = await open({
-      multiple: true,
-      filters: [{ name: 'Books', extensions: ['pdf', 'cbz'] }]
-    });
-    addPaths(normalizeSelection(selected));
+    try {
+      const selected = await open({
+        multiple: true,
+        filters: [{ name: 'Books', extensions: ['pdf', 'cbz'] }]
+      });
+      addPathsAndNotify(normalizeSelection(selected));
+    } catch {
+      notifications.add('Unable to open the file chooser.', 'error');
+    }
   }
 
   async function chooseOutputDirectory() {
@@ -297,39 +325,57 @@
         }
 
         outputDir = path;
-        notifications.add('Output directory set from dropped folder.', 'info');
+        notifications.add('Output folder set from dropped folder.', 'info');
         return;
       } catch {
         continue;
       }
     }
 
-    addPaths(paths);
+    addPathsAndNotify(paths);
   }
 
-  function handleOutputDirectoryDragEnter(event: DragEvent) {
-    event.preventDefault();
-    outputDirDropArmed = true;
-    isDropActive = false;
-  }
+  async function addDroppedPaths(paths: string[]) {
+    const directFiles: string[] = [];
+    const folders: string[] = [];
 
-  function handleOutputDirectoryDragOver(event: DragEvent) {
-    event.preventDefault();
-    outputDirDropArmed = true;
-    isDropActive = false;
-  }
+    for (const path of paths) {
+      let directory = false;
+      try {
+        directory = await TauriService.isDirectory(path);
+      } catch {
+        directory = false;
+      }
+      if (directory) {
+        folders.push(path);
+      } else {
+        directFiles.push(path);
+      }
+    }
 
-  function handleOutputDirectoryDragLeave(event: DragEvent) {
-    event.preventDefault();
-    const target = event.currentTarget as HTMLElement | null;
-    const next = event.relatedTarget as Node | null;
+    const expanded = [...directFiles];
+    let foundInFolders = 0;
+    let folderError = false;
 
-    if (!target || !next || !target.contains(next)) {
-      outputDirDropArmed = false;
+    for (const folder of folders) {
+      try {
+        const books = await TauriService.listBooks(folder);
+        foundInFolders += books.length;
+        expanded.push(...books);
+      } catch (error) {
+        folderError = true;
+        const message = error instanceof Error ? error.message : String(error);
+        notifications.add(message, 'error');
+      }
+    }
+
+    const added = addPathsAndNotify(expanded);
+    if (folders.length > 0 && foundInFolders === 0 && added === 0 && !folderError) {
+      notifications.add('No PDF or CBZ books found in that folder.', 'info');
     }
   }
 
-  function addPaths(paths: string[]) {
+  function addPaths(paths: string[]): number {
     const existing = new Set(jobs.map((job) => job.path));
     let added = 0;
 
@@ -353,9 +399,15 @@
       added += 1;
     }
 
+    return added;
+  }
+
+  function addPathsAndNotify(paths: string[]): number {
+    const added = addPaths(paths);
     if (added > 0) {
       notifications.add(`Added ${added} book(s) to queue.`, 'info');
     }
+    return added;
   }
 
   function removeJob(id: string) {
@@ -639,7 +691,7 @@
             sortDirection={sortDirection}
             onSort={handleTableSort}
             empty={jobs.length === 0}
-            emptyText="Drop PDF or CBZ books into this table, or click Add Books."
+            emptyText="Drop PDF or CBZ books, or a folder of them, into this table, or click Add Books."
             emptyColspan={5}
             bodyClass={isDropActive ? 'drop-active' : ''}
           >
@@ -681,9 +733,7 @@
               class:drop-armed={outputDirDropArmed}
               role="group"
               aria-label="Output directory drop target"
-              ondragenter={handleOutputDirectoryDragEnter}
-              ondragleave={handleOutputDirectoryDragLeave}
-              ondragover={handleOutputDirectoryDragOver}
+              bind:this={outputDropElement}
             >
               <TextInput bind:value={outputDir} placeholder="/Users/name/Books" ariaLabel="Output directory" />
               <Button onclick={chooseOutputDirectory}>Choose</Button>
