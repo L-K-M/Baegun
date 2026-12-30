@@ -1082,7 +1082,7 @@ impl Serializer<'_> {
                     let lowered = value.to_ascii_lowercase();
                     if matches!(
                         lowered.as_str(),
-                        "doc-noteref" | "doc-footnote" | "doc-backlink"
+                        "doc-noteref" | "doc-footnote" | "doc-backlink" | "doc-pagebreak"
                     ) {
                         role = Some(lowered);
                     }
@@ -1704,6 +1704,20 @@ mod tests {
         assert!(rendered.contains("role=\"doc-footnote\""));
         assert!(rendered.contains("aria-label=\"Good\""));
         assert!(!rendered.contains("role=\"button\""));
+    }
+
+    #[test]
+    fn pagebreak_marker_keeps_role_and_aria_label() {
+        let rendered = sanitize(concat!(
+            "<p><span epub:type=\"pagebreak\" role=\"doc-pagebreak\" id=\"page-003\" aria-label=\"3\"></span>Text</p>",
+            "<span epub:type=\"pagebreak\" role=\"button\" id=\"page-004\" aria-label=\"4\"></span>"
+        ));
+        assert!(rendered.contains("epub:type=\"pagebreak\""));
+        assert!(rendered.contains("role=\"doc-pagebreak\""));
+        assert!(rendered.contains("id=\"page-003\""));
+        assert!(rendered.contains("aria-label=\"3\""));
+        assert!(!rendered.contains("role=\"button\""));
+        assert_well_formed_xml(&rendered);
     }
 
     #[test]
