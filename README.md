@@ -113,7 +113,7 @@ baegun convert --preview book.pdf -o preview.epub
 baegun convert book.pdf --pages 1-10,20 -o selected.epub
 ```
 
-The estimate uses local page objects (or the largest page-tree `/Count`) and a fixed approximate rate of $1 per 1,000 pages; it never contacts the service. Page selections are 1-based and converted to the service's 0-based `pages` ranges. Selecting pages on a CBZ file is rejected because CBZ conversion is local and already free.
+The estimate uses local page objects, including Flate-compressed `/ObjStm` object streams (or the largest page-tree `/Count`), and the December 2026 OCR price of $4 per 1,000 pages shown at https://docs.mistral.ai/models/ocr-4-1; it never contacts the service. In the desktop window, the line under the queue shows the pending PDFs, approximate pages and approximate cost. Page selections are 1-based and converted to the service's 0-based `pages` ranges. Selecting pages on a CBZ file is rejected because CBZ conversion is local and already free.
 
 Input type is selected from a case-insensitive `.pdf` or `.cbz` extension and validated against the file signature. `convert-batch` discovers both formats, preserves relative folder structure for recursive runs (for example `input/nested/a.cbz` -> `output/nested/a.epub`), and suffixes case-insensitive output-name collisions. A PDF only needs an API key on an OCR cache miss; CBZ never uses OCR or the cache.
 

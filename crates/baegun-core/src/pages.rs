@@ -1,6 +1,12 @@
-/// Approximate public OCR price used only for the local preflight estimate.
+/// Public OCR price of December 2026 used only for the local preflight estimate.
 /// Users should check current pricing; this never affects what is sent or billed.
-pub const APPROX_OCR_USD_PER_1000_PAGES: f64 = 1.0;
+pub const DECEMBER_2026_OCR_USD_PER_1000_PAGES: f64 = 4.0;
+pub const OCR_PRICING_URL: &str = "https://docs.mistral.ai/models/ocr-4-1";
+
+const MAX_OBJSTM_STREAMS: usize = 512;
+const MAX_OBJSTM_COMPRESSED_BYTES: usize = 32 * 1024 * 1024;
+const MAX_OBJSTM_DECOMPRESSED_BYTES: usize = 32 * 1024 * 1024;
+const MAX_TOTAL_OBJSTM_DECOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
 
 const MAX_SPEC_LEN: usize = 512;
 const MAX_SPANS: usize = 256;
@@ -156,7 +162,7 @@ fn parse_page_number(raw: &str, full_input: &str) -> std::result::Result<usize, 
 
 /// Approximate OCR price for a page count using the documented constant.
 pub fn estimate_ocr_cost_usd(pages: usize) -> f64 {
-    pages as f64 * APPROX_OCR_USD_PER_1000_PAGES / 1000.0
+    pages as f64 * DECEMBER_2026_OCR_USD_PER_1000_PAGES / 1000.0
 }
 
 /// Best-effort local page count from a PDF's uncompressed page objects, falling back
@@ -164,11 +170,187 @@ pub fn estimate_ocr_cost_usd(pages: usize) -> f64 {
 /// (for example object streams or encrypted files); callers must not treat a missing
 /// estimate as zero pages.
 pub fn estimate_pdf_page_count(pdf_bytes: &[u8]) -> Option<usize> {
-    let page_objects = count_page_objects(pdf_bytes);
+    let mut page_objects = count_page_objects(pdf_bytes);
+    if page_objects == 0 {
+        let mut budget = MAX_TOTAL_OBJSTM_DECOMPRESSED_BYTES;
+        for content in object_stream_contents(pdf_bytes, &mut budget) {
+            page_objects += count_page_objects(&content);
+        }
+    }
     if page_objects > 0 {
         return Some(page_objects);
     }
     largest_page_count(pdf_bytes)
+}
+
+/// Decompresses FlateDecode object streams (`/Type /ObjStm`) within bounded sizes.
+fn object_stream_contents(pdf_bytes: &[u8], remaining_budget: &mut usize) -> Vec<Vec<u8>> {
+    let mut results = Vec::new();
+    let mut index = 0_usize;
+    let mut streams_seen = 0_usize;
+    while index + 7 <= pdf_bytes.len() && streams_seen < MAX_OBJSTM_STREAMS {
+        if &pdf_bytes[index..index + 7] != b"/ObjStm" {
+            index += 1;
+            continue;
+        }
+        streams_seen += 1;
+        let window_start = index.saturating_sub(2048);
+        let dict_start = pdf_bytes[window_start..index]
+            .windows(2)
+            .rposition(|window| window == b"<<")
+            .map(|offset| window_start + offset)
+            .unwrap_or(window_start);
+        let Some(stream_pos) = find_stream_keyword(pdf_bytes, index + 7) else {
+            index += 7;
+            continue;
+        };
+        let dict = &pdf_bytes[dict_start..stream_pos];
+        let Some(data_start) = stream_data_start(pdf_bytes, stream_pos + 6) else {
+            index += 7;
+            continue;
+        };
+        let data_end = match parse_direct_length(dict) {
+            Some(length)
+                if length <= MAX_OBJSTM_COMPRESSED_BYTES
+                    && data_start
+                        .checked_add(length)
+                        .is_some_and(|end| end <= pdf_bytes.len()) =>
+            {
+                data_start + length
+            }
+            _ => match find_endstream(pdf_bytes, data_start) {
+                Some(end) => end,
+                None => {
+                    index = data_start;
+                    continue;
+                }
+            },
+        };
+        let raw = &pdf_bytes[data_start..data_end];
+        let filter_ok = !dict.windows(7).any(|window| window == b"/Filter");
+        let flate = dict.windows(12).any(|window| window == b"/FlateDecode");
+        let content = if filter_ok {
+            Some(raw.to_vec())
+        } else if flate {
+            let limit = MAX_OBJSTM_DECOMPRESSED_BYTES.min(*remaining_budget);
+            decompress_flate(raw, limit)
+        } else {
+            None
+        };
+        if let Some(content) = content {
+            *remaining_budget = remaining_budget.saturating_sub(content.len());
+            results.push(content);
+        }
+        index = data_end.max(index + 7);
+    }
+    results
+}
+
+fn find_stream_keyword(bytes: &[u8], start: usize) -> Option<usize> {
+    let limit = bytes.len().min(start.saturating_add(8192));
+    let mut cursor = start;
+    while cursor + 6 <= limit {
+        if &bytes[cursor..cursor + 6] == b"stream" {
+            let previous = cursor
+                .checked_sub(1)
+                .and_then(|index| bytes.get(index))
+                .copied();
+            let next = bytes.get(cursor + 6).copied();
+            if previous.is_some_and(|byte| byte.is_ascii_whitespace() || byte == b'>')
+                && next.is_some_and(|byte| byte == b'\r' || byte == b'\n' || byte == b' ')
+            {
+                return Some(cursor);
+            }
+        }
+        cursor += 1;
+    }
+    None
+}
+
+fn stream_data_start(bytes: &[u8], mut start: usize) -> Option<usize> {
+    match bytes.get(start).copied()? {
+        b'\r' => {
+            start += 1;
+            if bytes.get(start) == Some(&b'\n') {
+                start += 1;
+            }
+            Some(start)
+        }
+        b'\n' => Some(start + 1),
+        _ => None,
+    }
+}
+
+fn parse_direct_length(dict: &[u8]) -> Option<usize> {
+    let mut cursor = 0_usize;
+    while cursor + 7 <= dict.len() {
+        if &dict[cursor..cursor + 7] != b"/Length" {
+            cursor += 1;
+            continue;
+        }
+        let mut index = cursor + 7;
+        if !dict
+            .get(index)
+            .is_some_and(|byte| byte.is_ascii_whitespace())
+        {
+            cursor += 7;
+            continue;
+        }
+        while dict
+            .get(index)
+            .is_some_and(|byte| byte.is_ascii_whitespace())
+        {
+            index += 1;
+        }
+        let start = index;
+        while dict.get(index).is_some_and(u8::is_ascii_digit) {
+            index += 1;
+        }
+        if index == start {
+            cursor += 7;
+            continue;
+        }
+        let mut after = index;
+        while dict
+            .get(after)
+            .is_some_and(|byte| byte.is_ascii_whitespace())
+        {
+            after += 1;
+        }
+        let is_indirect = dict.get(after).is_some_and(|byte| *byte == b'R');
+        if is_indirect {
+            cursor += 7;
+            continue;
+        }
+        return std::str::from_utf8(&dict[start..index])
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok());
+    }
+    None
+}
+
+fn find_endstream(bytes: &[u8], start: usize) -> Option<usize> {
+    let limit = bytes
+        .len()
+        .min(start.saturating_add(MAX_OBJSTM_COMPRESSED_BYTES));
+    let mut cursor = start;
+    while cursor + 9 <= limit {
+        if &bytes[cursor..cursor + 9] == b"endstream" {
+            return Some(cursor);
+        }
+        cursor += 1;
+    }
+    None
+}
+
+fn decompress_flate(raw: &[u8], limit: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+
+    let decoder = flate2::read::ZlibDecoder::new(raw);
+    let mut output = Vec::new();
+    let mut limited = decoder.take(limit.saturating_add(1) as u64);
+    limited.read_to_end(&mut output).ok()?;
+    (output.len() <= limit).then_some(output)
 }
 
 fn count_page_objects(bytes: &[u8]) -> usize {
@@ -242,7 +424,7 @@ fn largest_page_count(bytes: &[u8]) -> Option<usize> {
 mod tests {
     use super::{
         estimate_ocr_cost_usd, estimate_pdf_page_count, PageSelection,
-        APPROX_OCR_USD_PER_1000_PAGES,
+        DECEMBER_2026_OCR_USD_PER_1000_PAGES,
     };
 
     #[test]
@@ -287,7 +469,8 @@ mod tests {
     #[test]
     fn estimates_cost_from_page_count() {
         let cost = estimate_ocr_cost_usd(35);
-        assert!((cost - 35.0 * APPROX_OCR_USD_PER_1000_PAGES / 1000.0).abs() < f64::EPSILON);
+        assert!((cost - 35.0 * DECEMBER_2026_OCR_USD_PER_1000_PAGES / 1000.0).abs() < f64::EPSILON);
+        assert!((cost - 0.14).abs() < 1e-9);
         assert_eq!(estimate_ocr_cost_usd(0), 0.0);
     }
 
@@ -300,5 +483,39 @@ mod tests {
         assert_eq!(estimate_pdf_page_count(compressed), Some(12));
 
         assert_eq!(estimate_pdf_page_count(b"%PDF-1.4\nno page markers"), None);
+    }
+
+    #[test]
+    fn counts_pages_inside_flate_compressed_object_streams() {
+        use flate2::write::ZlibEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let content = b"<< /Type /Page /Parent 2 0 R >> << /Type /Page /Parent 2 0 R >> << /Type /Page /Parent 2 0 R >> << /Type /Pages /Count 3 >>";
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(content).unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        let mut pdf = b"%PDF-1.5\n12 0 obj\n".to_vec();
+        pdf.extend_from_slice(
+            format!(
+                "<< /Type /ObjStm /N 4 /First 0 /Filter /FlateDecode /Length {} >>\nstream\n",
+                compressed.len()
+            )
+            .as_bytes(),
+        );
+        pdf.extend_from_slice(&compressed);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n%%EOF\n");
+
+        assert_eq!(estimate_pdf_page_count(&pdf), Some(3));
+
+        let unsupported = b"%PDF-1.5\n12 0 obj\n<< /Type /ObjStm /N 1 /Filter /ASCII85Decode /Length 5 >>\nstream\nhello\nendstream\nendobj\n";
+        assert_eq!(estimate_pdf_page_count(unsupported), None);
+    }
+
+    #[test]
+    fn ignores_corrupt_object_streams() {
+        let pdf = b"%PDF-1.5\n12 0 obj\n<< /Type /ObjStm /N 1 /Filter /FlateDecode /Length 5 >>\nstream\nnot-z\nendstream\nendobj\n";
+        assert_eq!(estimate_pdf_page_count(pdf), None);
     }
 }

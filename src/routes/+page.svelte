@@ -20,7 +20,13 @@
     getSystem7WindowStyle
   } from '@lkmc/system7-ui';
 
-  import type { ConversionJob, ConvertProgressEvent, ConvertRequest, SystemColors } from '#lib/types.ts';
+  import type {
+    ConversionJob,
+    ConvertProgressEvent,
+    ConvertRequest,
+    InputEstimate,
+    SystemColors
+  } from '#lib/types.ts';
   import { TauriService } from '#lib/tauri.ts';
   import { notifications } from '#lib/util/notifications.ts';
   import { WindowManager } from '#lib/windowManager.ts';
@@ -81,6 +87,8 @@
   let settingsLoaded = false;
   let sortColumn: SortColumn = 'file';
   let sortDirection: 'asc' | 'desc' = 'asc';
+  let inputEstimates: Record<string, InputEstimate> = {};
+  let estimateRequestId = 0;
 
   const appWindow = getCurrentWindow();
   const windowManager = new WindowManager();
@@ -89,6 +97,10 @@
   $: doneCount = jobs.filter((job) => job.status === 'done').length;
   $: finishedCount = jobs.filter((job) => job.status === 'done' || job.status === 'error').length;
   $: sortedJobs = [...jobs].sort((left, right) => compareJobs(left, right, sortColumn, sortDirection));
+  $: pendingPdfPaths = jobs
+    .filter((job) => job.status === 'pending' && isPdf(job.path))
+    .map((job) => job.path);
+  $: estimateSummary = buildEstimateSummary(pendingPdfPaths, inputEstimates);
   $: missingApiKey = apiKey.trim().length === 0;
   $: pendingPdfCount = jobs.filter((job) => job.status === 'pending' && isPdf(job.path)).length;
   $: pendingPdfNeedsApiKey = missingApiKey && pendingPdfCount > 0;
@@ -355,7 +367,64 @@
 
     if (added > 0) {
       notifications.add(`Added ${added} book(s) to queue.`, 'info');
+      void refreshInputEstimates();
     }
+  }
+
+  async function refreshInputEstimates() {
+    const paths = jobs
+      .filter((job) => job.status === 'pending' && isPdf(job.path))
+      .map((job) => job.path);
+    const requestId = ++estimateRequestId;
+    if (paths.length === 0) {
+      inputEstimates = {};
+      return;
+    }
+
+    try {
+      const results = await TauriService.estimateInputs(paths);
+      if (requestId !== estimateRequestId) {
+        return;
+      }
+      const next: Record<string, InputEstimate> = {};
+      for (const estimate of results) {
+        next[estimate.path] = estimate;
+      }
+      inputEstimates = next;
+    } catch {
+      if (requestId === estimateRequestId) {
+        inputEstimates = {};
+      }
+    }
+  }
+
+  function buildEstimateSummary(
+    paths: string[],
+    estimates: Record<string, InputEstimate>
+  ): string {
+    if (paths.length === 0) {
+      return '';
+    }
+    const loaded = paths.map((path) => estimates[path]);
+    if (loaded.some((estimate) => !estimate)) {
+      return '';
+    }
+
+    const known = loaded.filter(
+      (estimate): estimate is InputEstimate => estimate !== undefined && estimate.pages !== null
+    );
+    const unknown = loaded.length - known.length;
+    const totalPages = known.reduce((sum, estimate) => sum + (estimate.pages ?? 0), 0);
+    const totalCost = known.reduce((sum, estimate) => sum + (estimate.estimated_cost_usd ?? 0), 0);
+    const label = `${paths.length} PDF${paths.length === 1 ? '' : 's'}`;
+    if (unknown === 0) {
+      return `${label}, about ${totalPages} pages, about $${totalCost.toFixed(2)}`;
+    }
+    const knownPart =
+      known.length > 0
+        ? `, ${known.length} with about ${totalPages} pages / $${totalCost.toFixed(2)} estimated`
+        : '';
+    return `${label}, ${unknown} page count${unknown === 1 ? '' : 's'} unavailable${knownPart}`;
   }
 
   function removeJob(id: string) {
@@ -364,10 +433,12 @@
     }
 
     jobs = jobs.filter((job) => job.id !== id);
+    void refreshInputEstimates();
   }
 
   function clearFinished() {
     jobs = jobs.filter((job) => job.status === 'pending' || job.status === 'running');
+    void refreshInputEstimates();
   }
 
   function handleComicModeChange(checked: boolean) {
@@ -505,6 +576,7 @@
     converting = false;
     cancelRequested = false;
     showProgressModal = false;
+    void refreshInputEstimates();
   }
 
   function updateJob(id: string, patch: Partial<ConversionJob>) {
@@ -670,6 +742,9 @@
             {/each}
           </DataTable>
         </div>
+        {#if estimateSummary}
+          <p class="estimate-line">{estimateSummary}</p>
+        {/if}
       </section>
 
       <section class="settings-panel">
@@ -893,6 +968,11 @@
 
   .queue-meta {
     color: #444;
+  }
+
+  .estimate-line {
+    margin: 0;
+    color: #333;
   }
 
   .convert-button-content {

@@ -1,5 +1,6 @@
 use baegun_core::{
-    convert_to_epub_with_progress, ConvertConfig, ConvertProgress, ConvertStage, TableFormat,
+    convert_to_epub_with_progress, estimate_ocr_cost_usd, estimate_pdf_page_count, ConvertConfig,
+    ConvertProgress, ConvertStage, TableFormat,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -46,6 +47,14 @@ pub struct ConvertResponse {
     pub cache_hit: bool,
     pub validation_warnings: usize,
     pub validation_errors: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InputEstimate {
+    pub path: String,
+    pub kind: String,
+    pub pages: Option<usize>,
+    pub estimated_cost_usd: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -183,6 +192,55 @@ pub async fn convert_pdf(
     request: ConvertRequest,
 ) -> Result<ConvertResponse, String> {
     convert_book(app, request).await
+}
+
+#[tauri::command]
+pub async fn estimate_inputs(paths: Vec<String>) -> Result<Vec<InputEstimate>, String> {
+    tauri::async_runtime::spawn_blocking(move || paths.into_iter().map(estimate_input).collect())
+        .await
+        .map_err(|error| format!("Estimate task failed to join: {error}"))
+}
+
+fn estimate_input(path: String) -> InputEstimate {
+    let source = PathBuf::from(&path);
+    let extension = source
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if extension == "cbz" {
+        return InputEstimate {
+            path,
+            kind: String::from("cbz"),
+            pages: None,
+            estimated_cost_usd: None,
+        };
+    }
+    if extension != "pdf" {
+        return InputEstimate {
+            path,
+            kind: String::from("other"),
+            pages: None,
+            estimated_cost_usd: None,
+        };
+    }
+    let pages = estimate_pdf_pages(&source);
+    let estimated_cost_usd = pages.map(estimate_ocr_cost_usd);
+    InputEstimate {
+        path,
+        kind: String::from("pdf"),
+        pages,
+        estimated_cost_usd,
+    }
+}
+
+fn estimate_pdf_pages(path: &Path) -> Option<usize> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > 512 * 1024 * 1024 {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    estimate_pdf_page_count(&bytes)
 }
 
 #[tauri::command]

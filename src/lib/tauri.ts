@@ -1,6 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import type { ConvertProgressEvent, ConvertRequest, ConvertResponse, SystemColors } from './types';
+import type {
+  ConvertProgressEvent,
+  ConvertRequest,
+  ConvertResponse,
+  InputEstimate,
+  SystemColors
+} from './types';
 
 const CONVERT_PROGRESS_EVENT = 'baegun://convert-progress';
 
@@ -19,6 +25,10 @@ export class TauriService {
     return await listen<ConvertProgressEvent>(CONVERT_PROGRESS_EVENT, (event) => {
       handler(event.payload);
     });
+  }
+
+  static async estimateInputs(paths: string[]): Promise<InputEstimate[]> {
+    return await invoke('estimate_inputs', { paths });
   }
 
   static async isDirectory(path: string): Promise<boolean> {

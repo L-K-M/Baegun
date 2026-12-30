@@ -16,7 +16,10 @@ pub use models::{
     OcrImage, OcrPage, OcrTable, PageProgressionDirection, SourceFormat, TableFormat,
     ValidationResult,
 };
-pub use pages::{estimate_ocr_cost_usd, estimate_pdf_page_count, PageSelection};
+pub use pages::{
+    estimate_ocr_cost_usd, estimate_pdf_page_count, PageSelection,
+    DECEMBER_2026_OCR_USD_PER_1000_PAGES, OCR_PRICING_URL,
+};
 
 use sha2::{Digest, Sha256};
 use std::fs;

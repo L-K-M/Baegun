@@ -1,7 +1,7 @@
 use baegun_core::{
     convert_to_epub, detect_source_format, estimate_ocr_cost_usd, estimate_pdf_page_count,
     BaegunError, ConvertConfig, ConvertSummary, ErrorKind, PageSelection, SourceFormat,
-    TableFormat,
+    TableFormat, DECEMBER_2026_OCR_USD_PER_1000_PAGES, OCR_PRICING_URL,
 };
 use clap::{ArgAction, Args, Parser, Subcommand};
 use std::collections::HashSet;
@@ -434,8 +434,10 @@ fn estimate_input(input: &Path, pages: Option<&str>) -> Result<(), BaegunError> 
             if let Some(count) = pages_to_ocr {
                 println!("Pages to OCR: {count}");
                 println!(
-                    "Estimated OCR cost: about ${:.3} at $1.00 per 1,000 pages (check current pricing)",
-                    estimate_ocr_cost_usd(count)
+                    "Estimated OCR cost: about ${:.3} at the December 2026 price of ${:.2} per 1,000 pages (see {} for current pricing)",
+                    estimate_ocr_cost_usd(count),
+                    DECEMBER_2026_OCR_USD_PER_1000_PAGES,
+                    OCR_PRICING_URL
                 );
             } else {
                 println!(

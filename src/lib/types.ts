@@ -35,6 +35,13 @@ export interface ConvertRequest {
   verbose?: boolean;
 }
 
+export interface InputEstimate {
+  path: string;
+  kind: 'pdf' | 'cbz' | 'other';
+  pages: number | null;
+  estimated_cost_usd: number | null;
+}
+
 export interface ConvertResponse {
   output_path: string;
   pages_processed: number;
