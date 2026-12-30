@@ -1,10 +1,10 @@
+use crate::cancel::{cancelled_error, check_cancel, sleep_interruptible, CancelToken};
 use crate::errors::{BaegunError, Result};
 use crate::models::{BookMetadata, ConvertConfig, MistralOcrResponse};
 use reqwest::blocking::{multipart, Client};
 use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::thread;
 use std::time::Duration;
 
 const FILES_API_URL: &str = "https://api.mistral.ai/v1/files";
@@ -32,14 +32,16 @@ struct ChatMessage {
     content: String,
 }
 
-pub fn run_mistral_ocr(
+pub(crate) fn run_mistral_ocr_with_cancel(
     cfg: &ConvertConfig,
     pdf_bytes: &[u8],
     source_filename: &str,
+    cancel: &CancelToken,
 ) -> Result<MistralOcrResponse> {
     let api_key = cfg.api_key.as_deref().ok_or_else(|| {
         BaegunError::bad_args("Missing API key. Pass --api-key or set MISTRAL_API_KEY.")
     })?;
+    check_cancel(cancel)?;
 
     let client = Client::builder()
         .timeout(Duration::from_secs(300))
@@ -47,7 +49,13 @@ pub fn run_mistral_ocr(
         .map_err(|error| BaegunError::api(format!("Failed creating HTTP client: {error}")))?;
 
     let file_id = upload_pdf(&client, api_key, pdf_bytes, source_filename)?;
-    let ocr_result = perform_ocr_with_retries(&client, api_key, cfg, &file_id);
+    if cancel.is_cancelled() {
+        if !cfg.keep_remote_file {
+            let _ = delete_remote_file(&client, api_key, &file_id);
+        }
+        return Err(cancelled_error());
+    }
+    let ocr_result = perform_ocr_with_retries(&client, api_key, cfg, &file_id, cancel);
 
     if !cfg.keep_remote_file {
         let _ = delete_remote_file(&client, api_key, &file_id);
@@ -168,6 +176,7 @@ fn perform_ocr_with_retries(
     api_key: &str,
     cfg: &ConvertConfig,
     file_id: &str,
+    cancel: &CancelToken,
 ) -> Result<MistralOcrResponse> {
     // Always request image payloads so the first page image can become the EPUB cover.
     let request_payload = json!({
@@ -187,6 +196,7 @@ fn perform_ocr_with_retries(
     let mut sleep_duration = Duration::from_millis(800);
 
     loop {
+        check_cancel(cancel)?;
         attempt += 1;
 
         let response = client
@@ -213,7 +223,9 @@ fn perform_ocr_with_retries(
                 let status = resp.status();
                 let body = resp.text().unwrap_or_default();
                 if is_retryable_status(status) && attempt < max_attempts {
-                    thread::sleep(sleep_duration);
+                    if !sleep_interruptible(sleep_duration, cancel) {
+                        return Err(cancelled_error());
+                    }
                     sleep_duration = sleep_duration.saturating_mul(2);
                     continue;
                 }
@@ -225,7 +237,9 @@ fn perform_ocr_with_retries(
             }
             Err(error) => {
                 if attempt < max_attempts {
-                    thread::sleep(sleep_duration);
+                    if !sleep_interruptible(sleep_duration, cancel) {
+                        return Err(cancelled_error());
+                    }
                     sleep_duration = sleep_duration.saturating_mul(2);
                     continue;
                 }

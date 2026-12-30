@@ -1,4 +1,5 @@
 mod cache;
+mod cancel;
 mod cbz;
 mod epub;
 mod errors;
@@ -9,6 +10,7 @@ mod normalize;
 mod output;
 mod validate;
 
+pub use cancel::CancelToken;
 pub use errors::{BaegunError, ErrorKind, Result};
 pub use models::{
     BookMetadata, ConvertConfig, ConvertProgress, ConvertStage, ConvertSummary, MistralOcrResponse,
@@ -93,9 +95,26 @@ pub fn convert_to_epub_with_progress<F>(
 where
     F: FnMut(&ConvertProgress),
 {
-    match detect_source_format(&cfg.input_pdf)? {
-        SourceFormat::Pdf => convert_pdf_impl(cfg, on_progress),
-        SourceFormat::Cbz => convert_cbz_impl(cfg, on_progress),
+    let cancel = CancelToken::new();
+    convert_to_epub_with_progress_and_cancel(cfg, on_progress, &cancel)
+}
+
+/// Converts with progress callbacks and cooperative cancellation. Cancellation is
+/// checked around network calls, retry sleeps, cache and packaging stages; a paid
+/// OCR answer is stored in the cache before a pending cancellation stops the run.
+pub fn convert_to_epub_with_progress_and_cancel<F>(
+    cfg: &ConvertConfig,
+    on_progress: F,
+    cancel: &CancelToken,
+) -> Result<ConvertSummary>
+where
+    F: FnMut(&ConvertProgress),
+{
+    let format = detect_source_format(&cfg.input_pdf)?;
+    cancel::check_cancel(cancel)?;
+    match format {
+        SourceFormat::Pdf => convert_pdf_impl(cfg, on_progress, cancel),
+        SourceFormat::Cbz => convert_cbz_impl(cfg, on_progress, cancel),
     }
 }
 
@@ -115,13 +134,19 @@ where
             "convert_pdf_to_epub requires a PDF input.",
         ));
     }
-    convert_pdf_impl(cfg, on_progress)
+    let cancel = CancelToken::new();
+    convert_pdf_impl(cfg, on_progress, &cancel)
 }
 
-fn convert_pdf_impl<F>(cfg: &ConvertConfig, mut on_progress: F) -> Result<ConvertSummary>
+fn convert_pdf_impl<F>(
+    cfg: &ConvertConfig,
+    mut on_progress: F,
+    cancel: &CancelToken,
+) -> Result<ConvertSummary>
 where
     F: FnMut(&ConvertProgress),
 {
+    cancel::check_cancel(cancel)?;
     let total_steps = if cfg.validate { 6 } else { 5 };
 
     emit_progress(
@@ -146,6 +171,7 @@ where
     let mut source_hasher = Sha256::new();
     source_hasher.update(&pdf_bytes);
     let source_hash = format!("{:x}", source_hasher.finalize());
+    cancel::check_cancel(cancel)?;
 
     emit_progress(
         &mut on_progress,
@@ -183,10 +209,12 @@ where
             Some(false),
         );
 
-        let fresh = mistral::run_mistral_ocr(cfg, &pdf_bytes, source_filename)?;
+        cancel::check_cancel(cancel)?;
+        let fresh = mistral::run_mistral_ocr_with_cancel(cfg, &pdf_bytes, source_filename, cancel)?;
         cache::store_cached_ocr(cfg, &cache_key, &fresh)?;
         (fresh, false)
     };
+    cancel::check_cancel(cancel)?;
 
     if let Some(debug_dir) = &cfg.debug_dir {
         fs::create_dir_all(debug_dir).map_err(|error| {
@@ -217,7 +245,9 @@ where
         Some(cache_hit),
     );
 
+    cancel::check_cancel(cancel)?;
     let book_metadata = metadata::resolve_book_metadata(cfg, &pdf_bytes, &ocr_payload, &cache_key);
+    cancel::check_cancel(cancel)?;
     let rendered = normalize::normalize_to_rendered_book(
         &ocr_payload,
         cfg,
@@ -242,6 +272,7 @@ where
         })?;
     }
 
+    cancel::check_cancel(cancel)?;
     emit_progress(
         &mut on_progress,
         ConvertStage::PackageEpub,
@@ -257,6 +288,7 @@ where
         &cfg.output_epub,
         |temporary_path| {
             if cfg.validate {
+                cancel::check_cancel(cancel)?;
                 emit_progress(
                     &mut on_progress,
                     ConvertStage::Validate,
@@ -302,10 +334,15 @@ where
     Ok(summary)
 }
 
-fn convert_cbz_impl<F>(cfg: &ConvertConfig, mut on_progress: F) -> Result<ConvertSummary>
+fn convert_cbz_impl<F>(
+    cfg: &ConvertConfig,
+    mut on_progress: F,
+    cancel: &CancelToken,
+) -> Result<ConvertSummary>
 where
     F: FnMut(&ConvertProgress),
 {
+    cancel::check_cancel(cancel)?;
     let total_steps = if cfg.validate { 5 } else { 4 };
     emit_progress(
         &mut on_progress,
@@ -323,7 +360,9 @@ where
         "Validating and ordering local CBZ pages",
         Some(false),
     );
-    let (rendered, pages_processed) = cbz::load_cbz(cfg)?;
+    cancel::check_cancel(cancel)?;
+    let (rendered, pages_processed) = cbz::load_cbz(cfg, cancel)?;
+    cancel::check_cancel(cancel)?;
 
     emit_progress(
         &mut on_progress,
@@ -338,6 +377,7 @@ where
         &cfg.output_epub,
         |temporary_path| {
             if cfg.validate {
+                cancel::check_cancel(cancel)?;
                 emit_progress(
                     &mut on_progress,
                     ConvertStage::Validate,

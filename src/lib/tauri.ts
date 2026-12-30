@@ -21,6 +21,10 @@ export class TauriService {
     });
   }
 
+  static async cancelConversion(): Promise<boolean> {
+    return await invoke('cancel_conversion');
+  }
+
   static async isDirectory(path: string): Promise<boolean> {
     return await invoke('is_directory', { path });
   }

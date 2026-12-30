@@ -113,7 +113,7 @@ CBZ archives are read in place without extraction. Baegun rejects encrypted entr
 - Desktop PDF conversions store OCR cache files in the operating system's app cache directory. CBZ conversion is local and emits no OCR/cache progress stage.
 - When `Run epubcheck` is enabled, the desktop app resolves `epubcheck` from `PATH`, bundled resources, common Homebrew/MacPorts locations, or `EPUBCHECK_BIN`.
 - `PDF comic mode` emits one image-first EPUB chapter per PDF page using OCR image payloads. CBZ always emits fixed-layout image pages.
-- The queue supports per-file removal, and the conversion progress modal supports canceling the remaining queue after the current file finishes.
+- The queue supports per-file removal, and the conversion progress modal stops the running conversion as well as the remaining queue. OCR requests already in flight finish or time out, their uploaded file is still deleted, and a paid OCR answer received before cancellation is cached.
 - Desktop completion and cancellation summaries count only files included in the current run, not results retained from earlier runs.
 
 # Development
