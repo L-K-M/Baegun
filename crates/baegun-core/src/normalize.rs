@@ -1,6 +1,6 @@
 use crate::errors::{BaegunError, Result};
 use crate::models::{
-    BookMetadata, ConvertConfig, ImageAsset, MistralOcrResponse, OcrPage, OcrTable,
+    BookMetadata, ConvertConfig, ImageAsset, ImageBytes, MistralOcrResponse, OcrPage, OcrTable,
     PageProgressionDirection, RenderedBook, RenderedChapter, TableFormat,
 };
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -225,7 +225,7 @@ fn extract_images(pages: &[OcrPage], include_images: bool) -> Result<ExtractedIm
             images.push(ImageAsset {
                 file_name,
                 media_type,
-                bytes,
+                bytes: ImageBytes::Memory(bytes),
             });
         }
     }

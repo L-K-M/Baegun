@@ -19,6 +19,7 @@ No Python runtime or Tk GUI remains in the main architecture.
 
 - PDF content is uploaded to Mistral OCR when cache is missed.
 - CBZ content is converted locally without Mistral, OCR, extraction, or cache use.
+- CBZ archives above 32 MiB of declared page data spool validated page bytes to a temporary file and stream them into the EPUB instead of retaining all pages in memory.
 - OCR payloads are cached under `.baegun-cache` by default.
 - Use `--no-cache` for sensitive documents.
 - Uploaded OCR files are deleted by default unless `--keep-remote-file` is set.
