@@ -108,7 +108,7 @@ CBZ archives are read in place without extraction. Baegun rejects encrypted entr
 
 ## Desktop App Notes
 
-- Use **Add Books** or drag and drop to queue PDF and CBZ files. When the output directory is empty, it defaults to the folder of the first added book (like the CLI); edit it or drop a folder on it to change it. If Convert All is disabled, the footer says why.
+- Use **Add Books** or drag and drop to queue PDF and CBZ files. An empty Output directory means **Next to each book**: each result is written beside its source file (like the CLI), and Convert All works without choosing a folder. Only a folder you choose, type or drop there is saved. If Convert All is disabled, the footer says why. **Open Target Folder** opens the chosen folder, or the folder of the last finished book when the field is empty.
 - Open `Settings...` to set your Mistral API key and conversion toggles (`Include images`, `PDF comic mode`, `Run epubcheck`). The API key is required only while pending PDFs exist.
 - Desktop PDF conversions store OCR cache files in the operating system's app cache directory. CBZ conversion is local and emits no OCR/cache progress stage.
 - When `Run epubcheck` is enabled, the desktop app resolves `epubcheck` from `PATH`, bundled resources, common Homebrew/MacPorts locations, or `EPUBCHECK_BIN`.

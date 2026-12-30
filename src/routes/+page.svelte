@@ -77,6 +77,7 @@
   let showSettingsDialog = false;
   let outputDirDropArmed = false;
   let activeJobPath: string | null = null;
+  let lastFinishedOutputPath = '';
   let cancelRequested = false;
   let settingsLoaded = false;
   let sortColumn: SortColumn = 'file';
@@ -92,23 +93,13 @@
   $: missingApiKey = apiKey.trim().length === 0;
   $: pendingPdfCount = jobs.filter((job) => job.status === 'pending' && isPdf(job.path)).length;
   $: pendingPdfNeedsApiKey = missingApiKey && pendingPdfCount > 0;
-  $: missingOutputDir = outputDir.trim().length === 0;
-  $: convertDisabled = converting || pendingCount === 0 || pendingPdfNeedsApiKey || missingOutputDir;
-  $: openTargetDisabled = doneCount === 0 || missingOutputDir;
-  $: convertDisabledMessage = [
-    pendingPdfNeedsApiKey ? 'Set the API key in Settings for pending PDFs.' : '',
-    missingOutputDir ? 'Choose an output directory first.' : '',
-    !pendingPdfNeedsApiKey && !missingOutputDir && pendingCount === 0 ? 'Add at least one book first.' : ''
-  ]
-    .filter(Boolean)
-    .join('\n');
+  $: convertDisabled = converting || pendingCount === 0 || pendingPdfNeedsApiKey;
+  $: openTargetDisabled = doneCount === 0;
+  $: convertDisabledMessage = pendingPdfNeedsApiKey
+    ? 'Set the API key in Settings for pending PDFs.'
+    : '';
   $: convertBlockedHint = pendingCount > 0 ? convertDisabledMessage : '';
-  $: openTargetDisabledMessage = [
-    missingOutputDir ? 'Choose an output directory first.' : '',
-    !missingOutputDir && doneCount === 0 ? 'Convert at least one book first.' : ''
-  ]
-    .filter(Boolean)
-    .join('\n');
+  $: openTargetDisabledMessage = doneCount === 0 ? 'Convert at least one book first.' : '';
 
   $: if (settingsLoaded) {
     persistSettings({
@@ -278,12 +269,17 @@
   }
 
   async function openTargetFolder() {
-    if (missingOutputDir || doneCount === 0) {
+    if (doneCount === 0) {
+      return;
+    }
+
+    const target = outputDir.trim().length > 0 ? outputDir.trim() : dirname(lastFinishedOutputPath);
+    if (!target) {
       return;
     }
 
     try {
-      await openPath(outputDir.trim());
+      await openPath(target);
     } catch {
       notifications.add('Unable to open the target folder.', 'error');
     }
@@ -333,7 +329,6 @@
   function addPaths(paths: string[]) {
     const existing = new Set(jobs.map((job) => job.path));
     let added = 0;
-    let firstAccepted: string | null = null;
 
     for (const path of paths) {
       if (!/\.(pdf|cbz)$/i.test(path)) {
@@ -352,14 +347,7 @@
         }
       ];
       existing.add(path);
-      if (firstAccepted === null) {
-        firstAccepted = path;
-      }
       added += 1;
-    }
-
-    if (firstAccepted && outputDir.trim().length === 0) {
-      outputDir = dirname(firstAccepted);
     }
 
     if (added > 0) {
@@ -424,11 +412,6 @@
       return;
     }
 
-    if (missingOutputDir) {
-      errorMessage = 'Missing output directory. Choose a directory for EPUB output.';
-      return;
-    }
-
     const pending = jobs.filter((job) => job.status === 'pending');
     if (pending.length === 0) {
       notifications.add('Queue is empty.', 'info');
@@ -463,7 +446,8 @@
       updateJob(job.id, { status: 'running', message: undefined });
       statusMessage = `Converting ${basename(job.path)}...`;
 
-      const outputPath = deriveOutputPath(outputDir.trim(), job.path, usedOutputs);
+      const outputRoot = outputDir.trim().length > 0 ? outputDir.trim() : dirname(job.path);
+      const outputPath = deriveOutputPath(outputRoot, job.path, usedOutputs);
       usedOutputs.add(outputPath.toLowerCase());
 
       const request: ConvertRequest = {
@@ -480,6 +464,7 @@
 
       try {
         const result = await TauriService.convertBook(request);
+        lastFinishedOutputPath = result.output_path;
         updateJob(job.id, {
           status: 'done',
           outputPath: result.output_path,
@@ -709,7 +694,7 @@
               ondragleave={handleOutputDirectoryDragLeave}
               ondragover={handleOutputDirectoryDragOver}
             >
-              <TextInput bind:value={outputDir} placeholder="/Users/name/Books" ariaLabel="Output directory" />
+              <TextInput bind:value={outputDir} placeholder="Next to each book" ariaLabel="Output directory" />
               <Button onclick={chooseOutputDirectory}>Choose</Button>
             </div>
           </label>
