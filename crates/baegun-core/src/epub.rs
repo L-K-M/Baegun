@@ -1,5 +1,5 @@
 use crate::errors::{BaegunError, Result};
-use crate::models::RenderedBook;
+use crate::models::{PageProgressionDirection, RenderedBook};
 use crate::output::AtomicOutput;
 use std::fs::File;
 use std::io::Write;
@@ -184,8 +184,9 @@ fn fixed_layout_spreads(book: &RenderedBook) -> Vec<PageSpread> {
     widths.sort_unstable();
     let median_width = widths[widths.len() / 2];
 
+    let start_left = book.page_progression_direction == PageProgressionDirection::RightToLeft;
     let mut spreads = Vec::with_capacity(book.chapters.len());
-    let mut next_left = false; // first page sits on the right (recto)
+    let mut next_left = start_left;
     for dimension in dimensions {
         let is_spread = dimension.is_some_and(|(width, height)| {
             if normal.len() < 3 {
@@ -196,6 +197,7 @@ fn fixed_layout_spreads(book: &RenderedBook) -> Vec<PageSpread> {
         });
         if is_spread {
             spreads.push(PageSpread::Center);
+            next_left = start_left;
             continue;
         }
         let side = if next_left {
@@ -500,6 +502,28 @@ mod tests {
         assert!(opf.contains("<itemref idref=\"page-0001\" properties=\"page-spread-right\"/>"));
         assert!(opf.contains("<itemref idref=\"page-0002\" properties=\"page-spread-left\"/>"));
         assert!(opf.contains("<itemref idref=\"page-0003\" properties=\"page-spread-right\"/>"));
+        assert!(opf.contains(
+            "<itemref idref=\"page-0004\" properties=\"rendition:page-spread-center\"/>"
+        ));
+        assert!(opf.contains("<itemref idref=\"page-0005\" properties=\"page-spread-right\"/>"));
+    }
+
+    #[test]
+    fn right_to_left_book_starts_on_left_and_resets_after_centered_spread() {
+        let mut book = sample_book();
+        book.fixed_layout = true;
+        book.page_progression_direction = PageProgressionDirection::RightToLeft;
+        book.chapters = vec![
+            test_page("page-0001", 600, 837),
+            test_page("page-0002", 600, 837),
+            test_page("page-0003", 600, 837),
+            test_page("page-0004", 1200, 837),
+            test_page("page-0005", 600, 837),
+        ];
+        let opf = build_content_opf(&book);
+        assert!(opf.contains("<itemref idref=\"page-0001\" properties=\"page-spread-left\"/>"));
+        assert!(opf.contains("<itemref idref=\"page-0002\" properties=\"page-spread-right\"/>"));
+        assert!(opf.contains("<itemref idref=\"page-0003\" properties=\"page-spread-left\"/>"));
         assert!(opf.contains(
             "<itemref idref=\"page-0004\" properties=\"rendition:page-spread-center\"/>"
         ));
