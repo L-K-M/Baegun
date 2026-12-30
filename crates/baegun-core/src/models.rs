@@ -72,6 +72,10 @@ pub struct ConvertConfig {
 pub struct MistralOcrResponse {
     #[serde(default)]
     pub pages: Vec<OcrPage>,
+    /// Structured metadata returned by the OCR request when a document annotation
+    /// schema was supplied, as a JSON string. Older cached payloads omit it.
+    #[serde(default)]
+    pub document_annotation: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]

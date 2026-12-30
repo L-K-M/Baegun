@@ -180,6 +180,10 @@ fn perform_ocr_with_retries(
         "extract_header": cfg.extract_header,
         "extract_footer": cfg.extract_footer,
         "include_image_base64": true,
+        // Ask for book metadata in the same request, so most conversions do not
+        // need a separate (paid) chat completion call afterwards.
+        "document_annotation_format": metadata_annotation_format(),
+        "document_annotation_prompt": "Extract the book's own bibliographic metadata from the document. Prefer what is printed on the cover, title page and imprint over running headers, margin stamps, chapter headings or table-of-contents entries. Use null when a field is not evident.",
     });
 
     let mut attempt = 0_u32;
@@ -275,44 +279,171 @@ fn ocr_metadata_sample(ocr_payload: &MistralOcrResponse) -> String {
     truncate_chars(sample.trim(), 12_000)
 }
 
-fn parse_generated_metadata(content: &str) -> Result<BookMetadata> {
-    let Some(json_text) = extract_json_object(content) else {
-        return Ok(BookMetadata::default());
-    };
-    let value = serde_json::from_str::<Value>(json_text).map_err(|error| {
-        BaegunError::api(format!("Failed parsing generated metadata JSON: {error}"))
-    })?;
+const MAX_METADATA_TEXT_CHARS: usize = 400;
+const MAX_DESCRIPTION_CHARS: usize = 1200;
+const MAX_SUBJECTS: usize = 8;
 
-    Ok(BookMetadata {
-        title: metadata_string(&value, "title"),
-        author: metadata_string(&value, "author"),
-        language: metadata_string(&value, "language"),
-        publisher: metadata_string(&value, "publisher"),
-        description: metadata_string(&value, "description"),
+fn metadata_annotation_format() -> Value {
+    let nullable_string = json!({
+        "type": ["string", "null"]
+    });
+    json!({
+        "type": "json_schema",
+        "json_schema": {
+            "name": "book_metadata",
+            "strict": true,
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "title": nullable_string,
+                    "author": nullable_string,
+                    "publisher": nullable_string,
+                    "language": nullable_string,
+                    "description": nullable_string,
+                    "subjects": {
+                        "type": "array",
+                        "items": { "type": "string" }
+                    }
+                },
+                "required": [
+                    "title",
+                    "author",
+                    "publisher",
+                    "language",
+                    "description",
+                    "subjects"
+                ],
+                "additionalProperties": false
+            }
+        }
+    })
+}
+
+fn parse_generated_metadata(content: &str) -> Result<BookMetadata> {
+    Ok(parse_metadata_json(content).unwrap_or_default())
+}
+
+/// Parses metadata from a JSON object embedded in text or returned as an OCR
+/// document annotation. Returns `None` when no JSON object can be found.
+pub(crate) fn parse_metadata_json(content: &str) -> Option<BookMetadata> {
+    let json_text = extract_json_object(content)?;
+    let value = serde_json::from_str::<Value>(json_text).ok()?;
+    if !value.is_object() {
+        return None;
+    }
+
+    Some(BookMetadata {
+        title: metadata_string(&value, "title", MAX_METADATA_TEXT_CHARS),
+        author: metadata_author(&value),
+        language: metadata_string(&value, "language", MAX_METADATA_TEXT_CHARS),
+        publisher: metadata_string(&value, "publisher", MAX_METADATA_TEXT_CHARS),
+        description: metadata_string(&value, "description", MAX_DESCRIPTION_CHARS),
         subjects: metadata_strings(&value, "subjects")
             .into_iter()
-            .take(8)
+            .take(MAX_SUBJECTS)
             .collect(),
     })
 }
 
 fn extract_json_object(content: &str) -> Option<&str> {
-    let start = content.find('{')?;
-    let end = content.rfind('}')?;
-    (start <= end).then_some(&content[start..=end])
+    if let Some(fenced) = fenced_json_object(content) {
+        return Some(fenced);
+    }
+
+    let mut start = None;
+    let mut depth = 0_usize;
+    let mut in_string = false;
+    let mut escaped = false;
+
+    for (index, character) in content.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+
+        match character {
+            '"' => in_string = true,
+            '{' => {
+                if depth == 0 {
+                    start = Some(index);
+                }
+                depth += 1;
+            }
+            '}' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    let candidate = &content[start?..=index];
+                    if serde_json::from_str::<Value>(candidate).is_ok_and(|value| value.is_object())
+                    {
+                        return Some(candidate);
+                    }
+                    start = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    None
 }
 
-fn metadata_string(value: &Value, key: &str) -> Option<String> {
+fn fenced_json_object(content: &str) -> Option<&str> {
+    let mut rest = content;
+    while let Some(fence) = rest.find("```") {
+        let after_fence = &rest[fence + 3..];
+        let newline = after_fence.find('\n')?;
+        let body = &after_fence[newline + 1..];
+        let end = body.find("```")?;
+        let candidate = body[..end].trim();
+        if serde_json::from_str::<Value>(candidate).is_ok_and(|value| value.is_object()) {
+            return Some(candidate);
+        }
+        rest = &body[end + 3..];
+    }
+    None
+}
+
+fn metadata_author(value: &Value) -> Option<String> {
+    let author = metadata_string(value, "author", MAX_METADATA_TEXT_CHARS)?;
+    let trimmed = strip_unknown_marker(&author);
+    clean_metadata_value(&trimmed)
+}
+
+fn strip_unknown_marker(value: &str) -> String {
+    let mut cleaned = value.trim().to_owned();
+    loop {
+        let lowered = cleaned.to_ascii_lowercase();
+        let suffix = ["(unknown)", "[unknown]"]
+            .into_iter()
+            .find(|marker| lowered.ends_with(marker));
+        let Some(marker) = suffix else {
+            break;
+        };
+        let keep = cleaned.len().saturating_sub(marker.len());
+        cleaned = cleaned[..keep]
+            .trim_end_matches([',', ';', '-', ' '])
+            .to_owned();
+    }
+    cleaned
+}
+
+fn metadata_string(value: &Value, key: &str, max_chars: usize) -> Option<String> {
     match value.get(key)? {
-        Value::String(raw) => clean_metadata_value(raw),
+        Value::String(raw) => clean_metadata_value(raw).map(|value| limit_chars(&value, max_chars)),
         Value::Array(items) => {
             let joined = items
                 .iter()
                 .filter_map(Value::as_str)
                 .filter_map(clean_metadata_value)
                 .collect::<Vec<_>>()
-                .join(", ");
-            clean_metadata_value(&joined)
+                .join(" ");
+            clean_metadata_value(&joined).map(|value| limit_chars(&value, max_chars))
         }
         _ => None,
     }
@@ -323,18 +454,29 @@ fn metadata_strings(value: &Value, key: &str) -> Vec<String> {
         Some(Value::Array(items)) => items
             .iter()
             .filter_map(Value::as_str)
-            .filter_map(clean_metadata_value)
+            .filter_map(|item| {
+                clean_metadata_value(item).map(|value| limit_chars(&value, MAX_METADATA_TEXT_CHARS))
+            })
             .collect(),
         Some(Value::String(raw)) => raw
             .split([',', ';', '\n'])
-            .filter_map(clean_metadata_value)
+            .filter_map(|item| {
+                clean_metadata_value(item).map(|value| limit_chars(&value, MAX_METADATA_TEXT_CHARS))
+            })
             .collect(),
         _ => Vec::new(),
     }
 }
 
 fn clean_metadata_value(value: &str) -> Option<String> {
-    let cleaned = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    let filtered = value
+        .chars()
+        .filter(|character| !character.is_control() || matches!(character, '\n' | '\r' | '\t'));
+    let cleaned = filtered
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     if cleaned.is_empty()
         || cleaned.eq_ignore_ascii_case("unknown")
         || cleaned.eq_ignore_ascii_case("null")
@@ -343,6 +485,19 @@ fn clean_metadata_value(value: &str) -> Option<String> {
     } else {
         Some(cleaned)
     }
+}
+
+fn limit_chars(value: &str, max_chars: usize) -> String {
+    if value.chars().count() <= max_chars {
+        return value.to_owned();
+    }
+
+    value
+        .chars()
+        .take(max_chars)
+        .collect::<String>()
+        .trim_end()
+        .to_owned()
 }
 
 fn truncate_chars(value: &str, max_len: usize) -> String {
@@ -388,7 +543,38 @@ fn decode_api_error_message(body: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_generated_metadata;
+    use super::{parse_generated_metadata, parse_metadata_json};
+
+    #[test]
+    fn parses_metadata_surrounded_by_prose_and_trailing_braces() {
+        let metadata = parse_metadata_json(
+            r#"Here is the metadata you asked for:
+```json
+{"title": ["A Title", "in two parts"], "author": "Jane Doe (unknown)", "publisher": 42, "language": "English", "description": "x", "subjects": "one; two, three"}
+```
+I hope {this} helps!"#,
+        )
+        .expect("metadata JSON inside prose should parse");
+
+        assert_eq!(metadata.title.as_deref(), Some("A Title in two parts"));
+        assert_eq!(metadata.author.as_deref(), Some("Jane Doe"));
+        assert_eq!(metadata.publisher, None);
+        assert_eq!(metadata.description.as_deref(), Some("x"));
+        assert_eq!(metadata.subjects, vec!["one", "two", "three"]);
+    }
+
+    #[test]
+    fn parses_document_annotation_with_nulls_and_strips_controls() {
+        let metadata = parse_metadata_json(
+            r#"{"title": "A\u0000 Title", "author": null, "publisher": null, "language": null, "description": null, "subjects": ["<i>", "&amp;"]}"#,
+        )
+        .expect("annotation JSON should parse");
+
+        assert_eq!(metadata.title.as_deref(), Some("A Title"));
+        assert_eq!(metadata.author, None);
+        assert_eq!(metadata.subjects, vec!["<i>", "&amp;"]);
+        assert!(parse_metadata_json("not json at all").is_none());
+    }
 
     #[test]
     fn parses_generated_metadata_json() {
