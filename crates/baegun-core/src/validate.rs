@@ -7,7 +7,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_EPUBCHECK_TIMEOUT_SECS: u64 = 120;
-const MAX_CAPTURED_STREAM_BYTES: usize = 256 * 1024;
+const MAX_HEAD_BYTES: usize = 240 * 1024;
+const MAX_TAIL_BYTES: usize = 16 * 1024;
 
 pub fn run_epubcheck(
     epubcheck_bin: &str,
@@ -126,8 +127,19 @@ fn status_display(status: &std::process::ExitStatus) -> String {
 
 #[derive(Debug, Default)]
 struct BoundedOutput {
-    bytes: Vec<u8>,
+    head: Vec<u8>,
+    tail: Vec<u8>,
     truncated: bool,
+}
+
+impl BoundedOutput {
+    fn push_tail(&mut self, bytes: &[u8]) {
+        self.tail.extend_from_slice(bytes);
+        if self.tail.len() > MAX_TAIL_BYTES {
+            let overflow = self.tail.len() - MAX_TAIL_BYTES;
+            self.tail.drain(..overflow);
+        }
+    }
 }
 
 fn read_bounded<R: Read>(reader: Option<R>) -> BoundedOutput {
@@ -140,15 +152,17 @@ fn read_bounded<R: Read>(reader: Option<R>) -> BoundedOutput {
         match reader.read(&mut buffer) {
             Ok(0) => break,
             Ok(read) => {
-                if output.bytes.len() < MAX_CAPTURED_STREAM_BYTES {
-                    let remaining = MAX_CAPTURED_STREAM_BYTES - output.bytes.len();
+                if output.head.len() < MAX_HEAD_BYTES {
+                    let remaining = MAX_HEAD_BYTES - output.head.len();
                     let keep = read.min(remaining);
-                    output.bytes.extend_from_slice(&buffer[..keep]);
+                    output.head.extend_from_slice(&buffer[..keep]);
                     if keep < read {
                         output.truncated = true;
+                        output.push_tail(&buffer[keep..read]);
                     }
                 } else {
                     output.truncated = true;
+                    output.push_tail(&buffer[..read]);
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -158,20 +172,27 @@ fn read_bounded<R: Read>(reader: Option<R>) -> BoundedOutput {
     output
 }
 
-fn combine_output(stdout: &BoundedOutput, stderr: &BoundedOutput) -> String {
-    let mut raw = String::from_utf8_lossy(&stdout.bytes).into_owned();
-    if !stderr.bytes.is_empty() {
-        if !raw.is_empty() && !raw.ends_with('\n') {
-            raw.push('\n');
-        }
-        raw.push_str(&String::from_utf8_lossy(&stderr.bytes));
+fn append_bounded(raw: &mut String, stream: &BoundedOutput) {
+    if stream.head.is_empty() && stream.tail.is_empty() {
+        return;
     }
-    if stdout.truncated || stderr.truncated {
+    if !raw.is_empty() && !raw.ends_with('\n') {
+        raw.push('\n');
+    }
+    raw.push_str(&String::from_utf8_lossy(&stream.head));
+    if stream.truncated {
         if !raw.is_empty() && !raw.ends_with('\n') {
             raw.push('\n');
         }
         raw.push_str("[epubcheck output truncated]\n");
+        raw.push_str(&String::from_utf8_lossy(&stream.tail));
     }
+}
+
+fn combine_output(stdout: &BoundedOutput, stderr: &BoundedOutput) -> String {
+    let mut raw = String::new();
+    append_bounded(&mut raw, stdout);
+    append_bounded(&mut raw, stderr);
     raw
 }
 
@@ -237,16 +258,35 @@ fn parse_summary_line(raw_output: &str) -> Option<DiagnosticCounts> {
         let Some(rest) = trimmed.strip_prefix("Messages:") else {
             continue;
         };
-        let numbers: Vec<usize> = rest
-            .split(|character: char| !character.is_ascii_digit())
-            .filter(|part| !part.is_empty())
-            .filter_map(|part| part.parse::<usize>().ok())
-            .collect();
-        if numbers.len() >= 2 {
-            return Some(DiagnosticCounts {
-                errors: numbers[0],
-                warnings: numbers[1],
-            });
+        let mut counts = DiagnosticCounts {
+            errors: 0,
+            warnings: 0,
+        };
+        let mut recognized = false;
+        for part in rest.split(['/', ',']) {
+            let mut fields = part.split_whitespace();
+            let Some(value) = fields.next() else {
+                continue;
+            };
+            let Ok(value) = value.parse::<usize>() else {
+                continue;
+            };
+            let Some(label) = fields.next() else {
+                continue;
+            };
+            let label = label.to_ascii_lowercase();
+            if label.starts_with("fatal") || label.starts_with("error") {
+                counts.errors += value;
+                recognized = true;
+            } else if label.starts_with("warning") {
+                counts.warnings += value;
+                recognized = true;
+            } else if label.starts_with("info") {
+                recognized = true;
+            }
+        }
+        if recognized {
+            return Some(counts);
         }
     }
     None
@@ -259,20 +299,61 @@ mod tests {
     use std::fs;
     use std::time::{Duration, Instant};
 
-    #[test]
-    fn diagnostic_counts_use_summary_line_when_present() {
-        let output = "\
-WARNING(PKG-010): images/ERROR.png has WARNING in its name
-ERROR(RSC-005): something failed
-Messages: 1 errors, 2 warnings
+    const REAL_CLEAN_OUTPUT: &str = "\
+Validating using EPUB version 3.4 rules.
+No errors or warnings detected.
+Messages: 0 fatals / 0 errors / 0 warnings / 0 infos
+
+EPUBCheck completed
 ";
+
+    const REAL_FATAL_OUTPUT: &str = "\
+Validating using EPUB version 3.4 rules.
+FATAL(RSC-016): OEBPS/text/page-0001.xhtml(12,44): Fatal Error while parsing file: Attribute \"src\" was already specified for element \"img\".
+
+Check finished with errors
+Messages: 1 fatal / 0 errors / 0 warnings / 0 infos
+
+EPUBCheck completed
+";
+
+    #[test]
+    fn parses_real_epubcheck_clean_output() {
         assert_eq!(
-            parse_diagnostic_counts(output),
+            parse_diagnostic_counts(REAL_CLEAN_OUTPUT),
             DiagnosticCounts {
-                errors: 1,
-                warnings: 2
+                errors: 0,
+                warnings: 0
             }
         );
+    }
+
+    #[test]
+    fn parses_real_epubcheck_fatal_output_as_an_error() {
+        assert_eq!(
+            parse_diagnostic_counts(REAL_FATAL_OUTPUT),
+            DiagnosticCounts {
+                errors: 1,
+                warnings: 0
+            }
+        );
+    }
+
+    #[test]
+    fn summary_counts_each_number_by_its_label() {
+        let cases = [
+            ("Messages: 0 fatals / 0 errors / 5 warnings / 0 infos", 0, 5),
+            ("Messages: 1 fatal / 3 errors / 2 warnings / 0 infos", 4, 2),
+            ("Messages: 0 fatals / 0 errors / 1 warning / 0 infos", 0, 1),
+            ("Messages: 2 fatals / 1 error / 3 warnings / 4 infos", 3, 3),
+        ];
+        for (line, errors, warnings) in cases {
+            assert_eq!(
+                parse_diagnostic_counts(line),
+                DiagnosticCounts { errors, warnings },
+                "summary line: {line}"
+            );
+        }
     }
 
     #[test]
@@ -308,7 +389,7 @@ WARNING(OPF-003): another warning
         let script = write_script(
             directory.path(),
             "epubcheck",
-            "printf 'WARNING(PKG-010): images/ERROR.png has WARNING in its name\\nMessages: 0 errors, 1 warnings\\n'\nexit 0",
+            "printf 'Validating using EPUB version 3.4 rules.\\nWARNING(PKG-010): images/ERROR.png has WARNING in its name\\nMessages: 0 fatals / 0 errors / 1 warnings / 0 infos\\n\\nEPUBCheck completed\\n'\nexit 0",
         );
         let epub = directory.path().join("book.epub");
         fs::write(&epub, b"placeholder").expect("fixture should be written");
@@ -333,7 +414,7 @@ WARNING(OPF-003): another warning
         let script = write_script(
             directory.path(),
             "epubcheck",
-            "printf 'WARNING(PKG-010): minor\\nMessages: 0 errors, 1 warnings\\n'\nexit 0",
+            "printf 'Validating using EPUB version 3.4 rules.\\nWARNING(PKG-010): minor\\nMessages: 0 fatals / 0 errors / 1 warnings / 0 infos\\n\\nEPUBCheck completed\\n'\nexit 0",
         );
         let epub = directory.path().join("book.epub");
         fs::write(&epub, b"placeholder").expect("fixture should be written");
@@ -383,7 +464,7 @@ WARNING(OPF-003): another warning
         let script = write_script(
             directory.path(),
             "epubcheck",
-            "head -c 1048576 /dev/zero | tr '\\0' x\nexit 0",
+            "head -c 1048576 /dev/zero | tr '\\0' x\nprintf '\\nMessages: 0 fatals / 0 errors / 5 warnings / 0 infos\\n'\nexit 0",
         );
         let epub = directory.path().join("book.epub");
         fs::write(&epub, b"placeholder").expect("fixture should be written");
@@ -401,6 +482,42 @@ WARNING(OPF-003): another warning
             result.raw_output.len() < 300 * 1024,
             "raw output should be capped, got {}",
             result.raw_output.len()
+        );
+        assert_eq!(result.errors, 0);
+        assert_eq!(
+            result.warnings, 5,
+            "trailing summary must survive truncation"
+        );
+        assert!(result
+            .raw_output
+            .contains("Messages: 0 fatals / 0 errors / 5 warnings / 0 infos"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fail_on_warn_rejects_real_five_warning_summary() {
+        let directory = tempfile::tempdir().expect("temp dir should be created");
+        let script = write_script(
+            directory.path(),
+            "epubcheck",
+            "printf 'Validating using EPUB version 3.4 rules.\\nMessages: 0 fatals / 0 errors / 5 warnings / 0 infos\\n\\nEPUBCheck completed\\n'\nexit 0",
+        );
+        let epub = directory.path().join("book.epub");
+        fs::write(&epub, b"placeholder").expect("fixture should be written");
+
+        let error = run_epubcheck(
+            script.to_str().expect("script path is utf-8"),
+            &epub,
+            true,
+            Duration::from_secs(5),
+        )
+        .expect_err("five warnings with fail-on-warn must fail");
+        assert_eq!(error.kind, ErrorKind::Validation);
+        assert!(error.message.contains("fail-on-warn"), "{}", error.message);
+        assert!(
+            error.message.contains("errors: 0, warnings: 5"),
+            "{}",
+            error.message
         );
     }
 
