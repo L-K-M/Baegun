@@ -197,7 +197,7 @@ fn fixed_layout_spreads(book: &RenderedBook) -> Vec<PageSpread> {
         });
         if is_spread {
             spreads.push(PageSpread::Center);
-            next_left = start_left;
+            next_left = !start_left;
             continue;
         }
         let side = if next_left {
@@ -505,11 +505,30 @@ mod tests {
         assert!(opf.contains(
             "<itemref idref=\"page-0004\" properties=\"rendition:page-spread-center\"/>"
         ));
-        assert!(opf.contains("<itemref idref=\"page-0005\" properties=\"page-spread-right\"/>"));
+        assert!(opf.contains("<itemref idref=\"page-0005\" properties=\"page-spread-left\"/>"));
     }
 
     #[test]
-    fn right_to_left_book_starts_on_left_and_resets_after_centered_spread() {
+    fn centered_spread_after_left_page_restarts_with_left() {
+        let mut book = sample_book();
+        book.fixed_layout = true;
+        book.chapters = vec![
+            test_page("page-0001", 600, 837),
+            test_page("page-0002", 600, 837),
+            test_page("page-0003", 1200, 837),
+            test_page("page-0004", 600, 837),
+        ];
+        let opf = build_content_opf(&book);
+        assert!(opf.contains("<itemref idref=\"page-0001\" properties=\"page-spread-right\"/>"));
+        assert!(opf.contains("<itemref idref=\"page-0002\" properties=\"page-spread-left\"/>"));
+        assert!(opf.contains(
+            "<itemref idref=\"page-0003\" properties=\"rendition:page-spread-center\"/>"
+        ));
+        assert!(opf.contains("<itemref idref=\"page-0004\" properties=\"page-spread-left\"/>"));
+    }
+
+    #[test]
+    fn right_to_left_book_starts_on_left_and_restarts_right_after_centered_spread() {
         let mut book = sample_book();
         book.fixed_layout = true;
         book.page_progression_direction = PageProgressionDirection::RightToLeft;
@@ -527,7 +546,7 @@ mod tests {
         assert!(opf.contains(
             "<itemref idref=\"page-0004\" properties=\"rendition:page-spread-center\"/>"
         ));
-        assert!(opf.contains("<itemref idref=\"page-0005\" properties=\"page-spread-left\"/>"));
+        assert!(opf.contains("<itemref idref=\"page-0005\" properties=\"page-spread-right\"/>"));
     }
 
     fn test_page(id: &str, width: u32, height: u32) -> RenderedChapter {

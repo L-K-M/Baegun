@@ -242,7 +242,7 @@ Generated archive includes:
 - `OEBPS/images/*`
 
 When a cover image is available, mark its manifest item with `properties="cover-image"`.
-For CBZ, use generated image/page names, store image ZIP entries without recompressing, emit `rendition:layout=pre-paginated`, `rendition:orientation=auto`, `rendition:spread=auto`, `ltr`/`rtl` spine direction, viewport dimensions, and page-list navigation. Fixed-layout spine items alternate `page-spread-left`/`page-spread-right`, starting right for LTR and left for RTL; pages detected as double-page spreads from their viewport aspect and width relative to the book median get `rendition:page-spread-center`, after which alternation restarts at the starting side. The selected cover image remains its normal CBZ page and must not get a duplicate cover spine document.
+For CBZ, use generated image/page names, store image ZIP entries without recompressing, emit `rendition:layout=pre-paginated`, `rendition:orientation=auto`, `rendition:spread=auto`, `ltr`/`rtl` spine direction, viewport dimensions, and page-list navigation. Fixed-layout spine items alternate `page-spread-left`/`page-spread-right`, starting right for LTR and left for RTL; pages detected as double-page spreads from their viewport aspect and width relative to the book median get `rendition:page-spread-center`, after which a new pair starts on the left for LTR and on the right for RTL. The selected cover image remains its normal CBZ page and must not get a duplicate cover spine document.
 
 ## CBZ Safety Contract
 
