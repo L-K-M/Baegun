@@ -8,6 +8,8 @@
   its own.
 - The window's look for a newer version gives up after fifteen seconds when
   GitHub does not answer, and recognises a release that follows a pre-release.
+- The packages carry the copyright notices and licence texts of the work of
+  other people that Baegun is made of, in two files next to the program.
 
 ## 1.5.0 - 2026-12-28
 
