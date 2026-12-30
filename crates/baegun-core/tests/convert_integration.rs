@@ -5,7 +5,7 @@ use baegun_core::{
 use sha2::{Digest, Sha256};
 use std::env;
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{Cursor, Read, Write};
 use std::path::PathBuf;
 use std::process;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -451,6 +451,36 @@ fn converts_cbz_to_fixed_layout_epub_without_ocr() {
         .read_to_end(&mut first_image_bytes)
         .expect("first image should read");
     assert!(first_image_bytes.windows(3).any(|window| window == b"TWO"));
+}
+
+#[test]
+fn cbz_conversion_reports_transformed_and_skipped_pages() {
+    let workspace = TestWorkspace::new("cbz-warnings");
+    let input_cbz = workspace.path("input/book.cbz");
+    let output_epub = workspace.path("output/book.epub");
+    fs::create_dir_all(input_cbz.parent().expect("input parent should exist"))
+        .expect("input directory should be created");
+
+    let mut bmp = Vec::new();
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(2, 2, image::Rgb([10, 20, 30])))
+        .write_to(&mut Cursor::new(&mut bmp), image::ImageFormat::Bmp)
+        .expect("test BMP should encode");
+
+    write_cbz(
+        &input_cbz,
+        &[("01.bmp", &bmp), ("02.tif", b"not a supported image")],
+    );
+    let cfg = fixture_config(input_cbz, output_epub, workspace.path("cache"));
+    let summary = convert_to_epub(&cfg).expect("BMP page should convert");
+    assert_eq!(summary.pages_processed, 1);
+    assert!(summary
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("01.bmp") && warning.contains("BMP")));
+    assert!(summary
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("02.tif") && warning.contains("Skipped")));
 }
 
 #[test]

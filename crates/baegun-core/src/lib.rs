@@ -289,6 +289,7 @@ where
         images: rendered.images.len(),
         cache_hit,
         validation,
+        warnings: Vec::new(),
     };
 
     emit_progress(
@@ -324,7 +325,7 @@ where
         "Validating and ordering local CBZ pages",
         Some(false),
     );
-    let (rendered, pages_processed) = cbz::load_cbz(cfg)?;
+    let (rendered, pages_processed, warnings) = cbz::load_cbz(cfg)?;
 
     emit_progress(
         &mut on_progress,
@@ -362,6 +363,7 @@ where
         images: rendered.images.len(),
         cache_hit: false,
         validation,
+        warnings,
     };
     emit_progress(
         &mut on_progress,

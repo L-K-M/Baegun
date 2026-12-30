@@ -44,6 +44,7 @@ pub struct ConvertResponse {
     pub cache_hit: bool,
     pub validation_warnings: usize,
     pub validation_errors: usize,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -156,6 +157,7 @@ pub async fn convert_book(
         cache_hit: summary.cache_hit,
         validation_warnings,
         validation_errors,
+        warnings: summary.warnings,
     })
 }
 

@@ -65,7 +65,7 @@ struct ComicInfoPage {
     front_cover: bool,
 }
 
-pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize)> {
+pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize, Vec<String>)> {
     if cfg.comic_mode {
         return Err(BaegunError::bad_args(
             "--comic is PDF-only; CBZ files are always rendered as fixed-layout image pages.",
@@ -94,6 +94,7 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize)> {
     let descriptors = inspect_archive(&mut archive)?;
     let mut comic_info = ComicInfo::default();
     let mut pages = Vec::new();
+    let mut warnings = Vec::new();
     let mut total_expanded = 0_u64;
 
     for descriptor in descriptors {
@@ -101,40 +102,49 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize)> {
         match descriptor.kind {
             EntryKind::ComicInfo => comic_info = parse_comic_info(&bytes)?,
             EntryKind::Ignored => {}
-            EntryKind::ImageCandidate => match prepare_page(&bytes) {
-                Ok(image) => {
-                    if pages.len() >= MAX_PAGES {
-                        return Err(BaegunError::bad_args(format!(
-                            "CBZ archive has more than {MAX_PAGES} image pages."
-                        )));
+            EntryKind::ImageCandidate => {
+                let known_signature = has_known_image_signature(&bytes);
+                match prepare_page(bytes) {
+                    Ok(image) => {
+                        if pages.len() >= MAX_PAGES {
+                            return Err(BaegunError::bad_args(format!(
+                                "CBZ archive has more than {MAX_PAGES} image pages."
+                            )));
+                        }
+                        if let Some(note) = image.warning {
+                            warnings.push(format!("CBZ page '{}' was {note}.", descriptor.path));
+                        }
+                        pages.push(ComicPage {
+                            source_index: descriptor.index,
+                            source_path: descriptor.path,
+                            media_type: image.media_type,
+                            extension: image.extension,
+                            width: image.width,
+                            height: image.height,
+                            bytes: image.bytes,
+                        });
                     }
-                    pages.push(ComicPage {
-                        source_index: descriptor.index,
-                        source_path: descriptor.path,
-                        media_type: image.media_type,
-                        extension: image.extension,
-                        width: image.width,
-                        height: image.height,
-                        bytes: image.bytes,
-                    });
+                    Err(reason) if has_image_extension(&descriptor.path) || known_signature => {
+                        return Err(BaegunError::bad_args(format!(
+                            "Unsupported or malformed CBZ image '{}': {reason}",
+                            descriptor.path
+                        )))
+                    }
+                    Err(reason) if has_other_image_extension(&descriptor.path) => {
+                        warnings.push(format!(
+                            "Skipped CBZ image '{}' with an unsupported format: {reason}.",
+                            descriptor.path
+                        ));
+                    }
+                    Err(_) => {}
                 }
-                Err(reason)
-                    if has_image_extension(&descriptor.path)
-                        || has_known_image_signature(&bytes) =>
-                {
-                    return Err(BaegunError::bad_args(format!(
-                        "Unsupported or malformed CBZ image '{}': {reason}",
-                        descriptor.path
-                    )))
-                }
-                Err(_) => {}
-            },
+            }
         }
     }
 
     if pages.is_empty() {
         return Err(BaegunError::bad_args(
-            "CBZ archive contains no supported JPEG or PNG pages.",
+            "CBZ archive contains no supported image pages (PNG, JPEG, GIF, WebP, or BMP).",
         ));
     }
 
@@ -151,7 +161,7 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize)> {
     }
     let page_count = pages.len();
     let rendered = render_book(cfg, comic_info, pages, cover_page, source_hash);
-    Ok((rendered, page_count))
+    Ok((rendered, page_count, warnings))
 }
 
 fn inspect_archive(archive: &mut ZipArchive<File>) -> Result<Vec<EntryDescriptor>> {
@@ -308,6 +318,20 @@ fn has_image_extension(path: &str) -> bool {
                 || extension.eq_ignore_ascii_case("gif")
                 || extension.eq_ignore_ascii_case("webp")
                 || extension.eq_ignore_ascii_case("bmp")
+        })
+}
+
+fn has_other_image_extension(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|extension| {
+            [
+                "tif", "tiff", "avif", "heic", "heif", "jxl", "jp2", "j2k", "tga", "dds", "psd",
+                "ico", "svg",
+            ]
+            .iter()
+            .any(|known| extension.eq_ignore_ascii_case(known))
         })
 }
 
