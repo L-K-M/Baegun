@@ -22,6 +22,7 @@ export interface ConvertRequest {
   extract_footer?: boolean;
   include_images?: boolean;
   comic_mode?: boolean;
+  no_cache?: boolean;
   validate?: boolean;
   fail_on_warn?: boolean;
   quiet?: boolean;

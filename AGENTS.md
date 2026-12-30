@@ -34,7 +34,7 @@ No Python runtime or Tk GUI remains in the main architecture.
 - EPUB metadata is resolved from explicit config, cover/title-page OCR text, PDF metadata, and best-effort Mistral LLM generation from OCR content when needed.
 - CBZ metadata is parsed locally from one bounded root `ComicInfo.xml`; explicit config wins. Deleted page records are filtered, and only `Manga=YesAndRightToLeft` enables RTL.
 - Desktop validation resolves `epubcheck` from `PATH`, bundled resources, common Homebrew/MacPorts locations, or `EPUBCHECK_BIN`; requests cannot supply an executable path.
-- Desktop conversion requests cannot choose cache/debug directories or keep uploaded files; cache stays in the app cache directory, no debug files are written, and uploads are always deleted.
+- Desktop conversion requests cannot choose cache/debug directories or keep uploaded files; cache stays in the app cache directory, a request can pass `no_cache: true` to skip reading/writing it, no debug files are written, and uploads are always deleted.
 - Desktop requests validate source/output paths in Rust: absolute existing PDF/CBZ input, absolute `.epub` output named after the input (optional `-N` collision suffix) directly inside an existing directory, and never an existing directory target.
 
 ## Quality Gates

@@ -24,6 +24,7 @@ pub struct ConvertRequest {
     pub extract_footer: Option<bool>,
     pub include_images: Option<bool>,
     pub comic_mode: Option<bool>,
+    pub no_cache: Option<bool>,
     pub validate: Option<bool>,
     pub fail_on_warn: Option<bool>,
     pub quiet: Option<bool>,
@@ -64,17 +65,9 @@ pub async fn convert_book(
 
     let api_key = request
         .api_key
+        .clone()
         .or_else(|| env::var("MISTRAL_API_KEY").ok())
         .filter(|value| !value.trim().is_empty());
-
-    let table_format = request
-        .table_format
-        .as_deref()
-        .unwrap_or("html")
-        .parse::<TableFormat>()
-        .map_err(|error| format!("Invalid table format: {error}"))?;
-
-    let comic_mode = request.comic_mode.unwrap_or(false);
 
     let cache_dir = app
         .path()
@@ -83,32 +76,14 @@ pub async fn convert_book(
 
     let epubcheck_bin = resolve_epubcheck_bin(&app);
 
-    let cfg = ConvertConfig {
-        input_pdf: input_path,
-        output_epub: output_path,
+    let cfg = build_convert_config(
+        request,
+        input_path,
+        output_path,
         api_key,
-        model: request
-            .model
-            .unwrap_or_else(|| String::from("mistral-ocr-latest")),
-        title: request.title,
-        author: request.author,
-        language: request.language.unwrap_or_else(|| String::from("en")),
-        publisher: request.publisher,
-        table_format,
-        extract_header: request.extract_header.unwrap_or(true),
-        extract_footer: request.extract_footer.unwrap_or(true),
-        include_images: request.include_images.unwrap_or(true) || comic_mode,
-        comic_mode,
         cache_dir,
-        no_cache: false,
-        validate: request.validate.unwrap_or(false),
         epubcheck_bin,
-        keep_remote_file: false,
-        fail_on_warn: request.fail_on_warn.unwrap_or(false),
-        debug_dir: None,
-        quiet: request.quiet.unwrap_or(true),
-        verbose: request.verbose.unwrap_or(false),
-    };
+    )?;
 
     let progress_input_path = cfg.input_pdf.to_string_lossy().to_string();
     let progress_output_path = cfg.output_epub.to_string_lossy().to_string();
@@ -166,6 +141,51 @@ pub async fn is_directory(path: String) -> Result<bool, String> {
 #[tauri::command]
 pub fn get_system_colors() -> Result<crate::system_colors::SystemColors, String> {
     Ok(crate::system_colors::get_system_colors())
+}
+
+fn build_convert_config(
+    request: ConvertRequest,
+    input_path: PathBuf,
+    output_path: PathBuf,
+    api_key: Option<String>,
+    cache_dir: PathBuf,
+    epubcheck_bin: String,
+) -> Result<ConvertConfig, String> {
+    let table_format = request
+        .table_format
+        .as_deref()
+        .unwrap_or("html")
+        .parse::<TableFormat>()
+        .map_err(|error| format!("Invalid table format: {error}"))?;
+
+    let comic_mode = request.comic_mode.unwrap_or(false);
+
+    Ok(ConvertConfig {
+        input_pdf: input_path,
+        output_epub: output_path,
+        api_key,
+        model: request
+            .model
+            .unwrap_or_else(|| String::from("mistral-ocr-latest")),
+        title: request.title,
+        author: request.author,
+        language: request.language.unwrap_or_else(|| String::from("en")),
+        publisher: request.publisher,
+        table_format,
+        extract_header: request.extract_header.unwrap_or(true),
+        extract_footer: request.extract_footer.unwrap_or(true),
+        include_images: request.include_images.unwrap_or(true) || comic_mode,
+        comic_mode,
+        cache_dir,
+        no_cache: request.no_cache.unwrap_or(false),
+        validate: request.validate.unwrap_or(false),
+        epubcheck_bin,
+        keep_remote_file: false,
+        fail_on_warn: request.fail_on_warn.unwrap_or(false),
+        debug_dir: None,
+        quiet: request.quiet.unwrap_or(true),
+        verbose: request.verbose.unwrap_or(false),
+    })
 }
 
 fn resolve_epubcheck_bin(app: &tauri::AppHandle) -> String {
@@ -288,10 +308,11 @@ fn command_names(command: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_epubcheck_bin_for;
+    use super::{build_convert_config, resolve_epubcheck_bin_for, ConvertRequest};
+    use sha2::{Digest, Sha256};
     use std::ffi::OsString;
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn environment_override_is_used_as_a_trusted_path() {
@@ -328,5 +349,107 @@ mod tests {
             std::env::join_paths([directory.path()]).expect("path list should be joinable");
         let resolved = resolve_epubcheck_bin_for(None, None, Some(&empty_path));
         assert_eq!(resolved, "epubcheck");
+    }
+
+    fn cache_snapshot(directory: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut entries = fs::read_dir(directory)
+            .expect("cache directory should be readable")
+            .map(|entry| {
+                let entry = entry.expect("cache entry should be readable");
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let bytes = fs::read(entry.path()).expect("cache file should be readable");
+                (name, bytes)
+            })
+            .collect::<Vec<_>>();
+        entries.sort_by(|left, right| left.0.cmp(&right.0));
+        entries
+    }
+
+    fn test_cache_key(pdf_bytes: &[u8]) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(pdf_bytes);
+        hasher.update(b"mistral-ocr-latest");
+        hasher.update(b"html");
+        hasher.update(b"1");
+        hasher.update(b"1");
+        hasher.update(b"1");
+        hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
+        format!("{:x}", hasher.finalize())
+    }
+
+    fn request_from_json(value: serde_json::Value) -> ConvertRequest {
+        serde_json::from_value(value).expect("request JSON should deserialize")
+    }
+
+    #[test]
+    fn request_with_no_cache_writes_nothing_into_cache_folder() {
+        let directory = tempfile::tempdir().expect("temporary directory should be created");
+        let root = directory.path();
+        let cache_dir = root.join("cache");
+        fs::create_dir_all(&cache_dir).expect("cache directory should be created");
+        let input = root.join("book.pdf");
+        let output = root.join("book.epub");
+        let pdf_bytes = b"%PDF-1.4\n% no-cache request fixture\n";
+        fs::write(&input, pdf_bytes).expect("PDF fixture should be written");
+
+        let cache_path = cache_dir.join(format!("{}.ocr.json", test_cache_key(pdf_bytes)));
+        fs::write(
+            &cache_path,
+            r##"{"model":"mistral-ocr-latest","pages":[{"index":0,"markdown":"# Chapter One\n\nBody text.","images":[]}]}"##,
+        )
+        .expect("seeded cache should be written");
+        let before = cache_snapshot(&cache_dir);
+
+        let request = request_from_json(serde_json::json!({
+            "input_path": input.to_string_lossy(),
+            "output_path": output.to_string_lossy(),
+            "no_cache": true
+        }));
+        let cfg = build_convert_config(
+            request,
+            input.clone(),
+            output.clone(),
+            None,
+            cache_dir.clone(),
+            "epubcheck".to_string(),
+        )
+        .expect("request config should build");
+        assert!(cfg.no_cache);
+
+        let error = baegun_core::convert_to_epub(&cfg)
+            .expect_err("no_cache must ignore the seeded cache and fail without a key");
+        assert!(
+            error.message.contains("Missing API key"),
+            "{}",
+            error.message
+        );
+        assert_eq!(
+            cache_snapshot(&cache_dir),
+            before,
+            "no_cache request must not write into the cache folder"
+        );
+        assert!(!output.exists());
+
+        // The seeded payload is usable when caching is enabled; this would
+        // have succeeded and hidden the dropped no_cache field.
+        let request = request_from_json(serde_json::json!({
+            "input_path": input.to_string_lossy(),
+            "output_path": output.to_string_lossy(),
+            "no_cache": false
+        }));
+        let cfg = build_convert_config(
+            request,
+            input,
+            output.clone(),
+            None,
+            cache_dir.clone(),
+            "epubcheck".to_string(),
+        )
+        .expect("request config should build");
+        let summary = baegun_core::convert_to_epub(&cfg)
+            .expect("seeded cache should convert without an API key");
+        assert!(summary.cache_hit);
+        assert!(output.exists());
+        assert_eq!(cache_snapshot(&cache_dir), before);
     }
 }
