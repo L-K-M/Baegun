@@ -22,7 +22,7 @@ die() {
   exit 1
 }
 
-if (($# < 2)); then die "usage: scripts/test-flatpak.sh app.flatpak app.id [argument...]"; fi
+if (($# < 2)); then echo "usage: scripts/test-flatpak.sh app.flatpak app.id [argument...]" >&2; exit 2; fi
 readonly BUNDLE=$1 APP_ID=$2
 shift 2
 [[ -f $BUNDLE ]] || die "not found: $BUNDLE"

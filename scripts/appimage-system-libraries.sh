@@ -17,10 +17,12 @@ SYSTEM_LIBRARIES=(libwayland-client.so.0)
 
 die() { echo "error: $*" >&2; exit 1; }
 
-[ $# -eq 1 ] || die "usage: ${0##*/} FILE.AppImage"
+[ $# -eq 1 ] || { echo "usage: ${0##*/} FILE.AppImage" >&2; exit 2; }
 appimage="$(realpath "$1")"
 [ -f "$appimage" ] || die "$appimage does not exist"
 command -v mksquashfs >/dev/null || die "install squashfs-tools"
+command -v unsquashfs >/dev/null || die "install squashfs-tools"
+command -v readelf >/dev/null || die "install binutils"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -39,7 +41,12 @@ block="$(sed -n 's/^Block size \([0-9]*\).*/\1/p' <<<"$params")"
 
 unsquashfs -n -no-xattrs -o "$offset" -d "$work/root" "$appimage" >/dev/null
 for library in "${SYSTEM_LIBRARIES[@]}"; do
-  find "$work/root" -name "$library" -delete -printf 'removed %P\n'
+  # Say so when the library is not there. A bundler that stopped putting it
+  # in, or moved it, would otherwise ship the AppImage unchanged with a
+  # "repacked" and exit status 0.
+  removed="$(find "$work/root" -name "$library" -delete -printf 'removed %P\n')"
+  [ -n "$removed" ] || die "nothing to take out: $library is not in ${appimage##*/}"
+  printf '%s\n' "$removed"
 done
 mksquashfs "$work/root" "$work/files" -root-owned -noappend -no-xattrs -no-progress \
   -comp "$compression" -b "$block" >/dev/null
