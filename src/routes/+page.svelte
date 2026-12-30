@@ -102,6 +102,7 @@
   ]
     .filter(Boolean)
     .join('\n');
+  $: convertBlockedHint = pendingCount > 0 ? convertDisabledMessage : '';
   $: openTargetDisabledMessage = [
     missingOutputDir ? 'Choose an output directory first.' : '',
     !missingOutputDir && doneCount === 0 ? 'Convert at least one book first.' : ''
@@ -332,6 +333,7 @@
   function addPaths(paths: string[]) {
     const existing = new Set(jobs.map((job) => job.path));
     let added = 0;
+    let firstAccepted: string | null = null;
 
     for (const path of paths) {
       if (!/\.(pdf|cbz)$/i.test(path)) {
@@ -350,12 +352,34 @@
         }
       ];
       existing.add(path);
+      if (firstAccepted === null) {
+        firstAccepted = path;
+      }
       added += 1;
+    }
+
+    if (firstAccepted && outputDir.trim().length === 0) {
+      outputDir = dirname(firstAccepted);
     }
 
     if (added > 0) {
       notifications.add(`Added ${added} book(s) to queue.`, 'info');
     }
+  }
+
+  function dirname(path: string): string {
+    const trimmed = path.replace(/[\\/]+$/, '');
+    const index = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+    if (index < 0) {
+      return '.';
+    }
+    if (index === 0) {
+      return trimmed[0];
+    }
+    if (index === 2 && /^[A-Za-z]:[\\/]/.test(trimmed)) {
+      return trimmed.slice(0, 3);
+    }
+    return trimmed.slice(0, index);
   }
 
   function removeJob(id: string) {
@@ -692,7 +716,12 @@
         </div>
 
         <div class="settings-footer">
-          <div class="queue-meta">Pending: {pendingCount} · Done: {doneCount}</div>
+          <div class="queue-meta">
+            <div>Pending: {pendingCount} · Done: {doneCount}</div>
+            {#if convertBlockedHint}
+              <div class="convert-hint">{convertBlockedHint}</div>
+            {/if}
+          </div>
           <div class="settings-footer-actions">
             <BalloonHelp message={openTargetDisabled ? openTargetDisabledMessage : ''} position="top" delay={250}>
               <span>
@@ -892,7 +921,15 @@
   }
 
   .queue-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
     color: #444;
+  }
+
+  .convert-hint {
+    color: #333;
+    white-space: pre-line;
   }
 
   .convert-button-content {
