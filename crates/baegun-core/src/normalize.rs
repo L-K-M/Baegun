@@ -3,10 +3,13 @@ use crate::models::{
     BookMetadata, ConvertConfig, ImageAsset, MistralOcrResponse, OcrPage, OcrTable,
     PageProgressionDirection, RenderedBook, RenderedChapter, TableFormat,
 };
-use crate::sanitize::{escape_xml_attribute, sanitize_language_tag, sanitize_xhtml_fragment};
+use crate::sanitize::{
+    escape_xml_attribute, html_event_is_known_element, sanitize_language_tag,
+    sanitize_xhtml_fragment,
+};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use pulldown_cmark::{html, Options, Parser};
+use pulldown_cmark::{html, Event, Options, Parser};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -662,7 +665,12 @@ fn render_markdown_to_html(markdown: &str, allowed_images: &HashSet<String>) -> 
     options.insert(Options::ENABLE_FOOTNOTES);
     options.insert(Options::ENABLE_TASKLISTS);
 
-    let parser = Parser::new_ext(markdown, options);
+    let parser = Parser::new_ext(markdown, options).map(|event| match event {
+        Event::Html(text) | Event::InlineHtml(text) if !html_event_is_known_element(&text) => {
+            Event::Text(text)
+        }
+        other => other,
+    });
     let mut html_output = String::new();
     html::push_html(&mut html_output, parser);
 
@@ -897,6 +905,38 @@ mod tests {
         assert!(rendered.contains("<br />"));
         assert!(!rendered.contains("<br>"));
         assert!(!rendered.contains("&minus;"));
+    }
+
+    #[test]
+    fn unknown_angle_bracket_tags_stay_as_text_but_known_html_is_processed() {
+        let rendered = render_markdown_to_html(
+            "Dear <Name>, please run the program with <file> and wait. A List<String> holds text. 3 < 4 and x <y> z.",
+            &HashSet::new(),
+        );
+        assert!(rendered
+            .contains("Dear &lt;Name&gt;, please run the program with &lt;file&gt; and wait."));
+        assert!(rendered.contains("List&lt;String&gt;"));
+        assert!(rendered.contains("3 &lt; 4"));
+        assert!(rendered.contains("x &lt;y&gt; z"));
+
+        let known = render_markdown_to_html(
+            "<center>In the middle</center> <script>alert(1)</script>",
+            &HashSet::new(),
+        );
+        assert!(known.contains("In the middle"));
+        assert!(!known.contains("&lt;center&gt;"));
+        assert!(!known.contains("alert"));
+    }
+
+    #[test]
+    fn markdown_table_column_alignment_is_rendered() {
+        let rendered = render_markdown_to_html(
+            "| Item | Price | Note |\n|:---|---:|:---:|\n| Tea | 3.50 | hot |",
+            &HashSet::new(),
+        );
+        assert!(rendered.contains("style=\"text-align: left\""));
+        assert!(rendered.contains("style=\"text-align: right\""));
+        assert!(rendered.contains("style=\"text-align: center\""));
     }
 
     #[test]

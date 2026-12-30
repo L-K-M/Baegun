@@ -409,11 +409,11 @@ pub(crate) fn is_valid_xml_char(ch: char) -> bool {
 /// Returns a valid simplified BCP-47 tag, or `None` when the value is not a
 /// plausible language tag (for example when OCR metadata contains markup).
 pub(crate) fn sanitize_language_tag(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() || trimmed.len() > 35 {
+    let normalized = value.trim().replace('_', "-");
+    if normalized.is_empty() || normalized.len() > 35 {
         return None;
     }
-    let mut parts = trimmed.split('-');
+    let mut parts = normalized.split('-');
     let primary = parts.next()?;
     if !(2..=3).contains(&primary.len()) || !primary.chars().all(|ch| ch.is_ascii_alphabetic()) {
         return None;
@@ -423,7 +423,176 @@ pub(crate) fn sanitize_language_tag(value: &str) -> Option<String> {
             return None;
         }
     }
-    Some(trimmed.to_owned())
+    Some(normalized)
+}
+
+/// Returns true for Markdown raw HTML events whose tag is a known HTML element
+/// (or a comment/doctype-like construct). Unknown angle-bracket tags such as
+/// `<Name>` or `List<String>` are treated as text instead of being removed.
+pub(crate) fn html_event_is_known_element(raw: &str) -> bool {
+    let trimmed = raw.trim_start();
+    let Some(rest) = trimmed.strip_prefix('<') else {
+        return true;
+    };
+    if rest.starts_with('!') || rest.starts_with('?') {
+        return true;
+    }
+    let rest = rest.strip_prefix('/').unwrap_or(rest);
+    let name = rest
+        .chars()
+        .take_while(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | ':'))
+        .collect::<String>();
+    if name.is_empty() {
+        return true;
+    }
+    is_known_html_element(&name.to_ascii_lowercase())
+}
+
+fn is_known_html_element(name: &str) -> bool {
+    matches!(
+        name,
+        "a" | "abbr"
+            | "acronym"
+            | "address"
+            | "applet"
+            | "area"
+            | "article"
+            | "aside"
+            | "audio"
+            | "b"
+            | "base"
+            | "basefont"
+            | "bdi"
+            | "bdo"
+            | "bgsound"
+            | "big"
+            | "blink"
+            | "blockquote"
+            | "body"
+            | "br"
+            | "button"
+            | "canvas"
+            | "caption"
+            | "center"
+            | "cite"
+            | "code"
+            | "col"
+            | "colgroup"
+            | "data"
+            | "datalist"
+            | "dd"
+            | "del"
+            | "details"
+            | "dfn"
+            | "dialog"
+            | "dir"
+            | "div"
+            | "dl"
+            | "dt"
+            | "em"
+            | "embed"
+            | "fieldset"
+            | "figcaption"
+            | "figure"
+            | "font"
+            | "footer"
+            | "form"
+            | "frame"
+            | "frameset"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "head"
+            | "header"
+            | "hgroup"
+            | "hr"
+            | "html"
+            | "i"
+            | "iframe"
+            | "img"
+            | "input"
+            | "ins"
+            | "isindex"
+            | "kbd"
+            | "keygen"
+            | "label"
+            | "legend"
+            | "li"
+            | "link"
+            | "listing"
+            | "main"
+            | "map"
+            | "mark"
+            | "marquee"
+            | "math"
+            | "menu"
+            | "menuitem"
+            | "meta"
+            | "meter"
+            | "nav"
+            | "nobr"
+            | "noembed"
+            | "noframes"
+            | "noscript"
+            | "object"
+            | "ol"
+            | "optgroup"
+            | "option"
+            | "output"
+            | "p"
+            | "param"
+            | "picture"
+            | "plaintext"
+            | "pre"
+            | "progress"
+            | "q"
+            | "rb"
+            | "rp"
+            | "rt"
+            | "rtc"
+            | "ruby"
+            | "s"
+            | "samp"
+            | "script"
+            | "search"
+            | "section"
+            | "select"
+            | "slot"
+            | "small"
+            | "source"
+            | "span"
+            | "strike"
+            | "strong"
+            | "style"
+            | "sub"
+            | "summary"
+            | "sup"
+            | "svg"
+            | "table"
+            | "tbody"
+            | "td"
+            | "template"
+            | "textarea"
+            | "tfoot"
+            | "th"
+            | "thead"
+            | "time"
+            | "title"
+            | "tr"
+            | "track"
+            | "tt"
+            | "u"
+            | "ul"
+            | "var"
+            | "video"
+            | "wbr"
+            | "xmp"
+            | "portal"
+            | "fencedframe"
+    )
 }
 
 fn find_body(dom: &Dom) -> Option<Handle> {
@@ -596,11 +765,15 @@ struct Serializer<'a> {
     output: String,
 }
 
+enum NodeText {
+    Text(String),
+    Glyph(&'static str),
+    Children(Vec<Handle>),
+    Skip,
+}
+
 impl Serializer<'_> {
     fn render_children(&mut self, handle: Handle, depth: usize) {
-        if depth > MAX_DEPTH {
-            return;
-        }
         let children = self
             .dom
             .nodes
@@ -608,13 +781,71 @@ impl Serializer<'_> {
             .get(handle)
             .map(|node| node.children.clone())
             .unwrap_or_default();
+        if depth > MAX_DEPTH {
+            for child in children {
+                self.render_text_only(child);
+            }
+            return;
+        }
         for child in children {
             self.render_node(child, depth);
         }
     }
 
+    fn render_text_only(&mut self, handle: Handle) {
+        let mut stack = vec![handle];
+        while let Some(current) = stack.pop() {
+            let action = {
+                let nodes = self.dom.nodes.borrow();
+                let Some(node) = nodes.get(current) else {
+                    continue;
+                };
+                match &node.kind {
+                    NodeKind::Text(text) => Some(NodeText::Text(text.clone())),
+                    NodeKind::Element { name, attrs, .. } => {
+                        if !is_html_namespace(&name.ns) {
+                            Some(NodeText::Skip)
+                        } else {
+                            let tag = name.local.as_ref();
+                            if is_dropped_with_subtree(tag) {
+                                Some(NodeText::Skip)
+                            } else if tag == "input" {
+                                let is_checkbox = attrs.iter().any(|attr| {
+                                    attr.name.local.as_ref().eq_ignore_ascii_case("type")
+                                        && attr.value.trim().eq_ignore_ascii_case("checkbox")
+                                });
+                                if is_checkbox {
+                                    let checked = attrs.iter().any(|attr| {
+                                        attr.name.local.as_ref().eq_ignore_ascii_case("checked")
+                                    });
+                                    Some(NodeText::Glyph(if checked { "☑" } else { "☐" }))
+                                } else {
+                                    Some(NodeText::Skip)
+                                }
+                            } else {
+                                Some(NodeText::Children(node.children.clone()))
+                            }
+                        }
+                    }
+                    _ => Some(NodeText::Skip),
+                }
+            };
+            match action {
+                Some(NodeText::Text(text)) => self.output.push_str(&escape_xml_text(&text)),
+                Some(NodeText::Glyph(glyph)) => self.output.push_str(glyph),
+                Some(NodeText::Children(children)) => {
+                    for child in children.into_iter().rev() {
+                        stack.push(child);
+                    }
+                }
+                Some(NodeText::Skip) | None => {}
+            }
+        }
+    }
+
     fn render_node(&mut self, handle: Handle, depth: usize) {
         if depth > MAX_DEPTH {
+            self.render_text_only(handle);
             return;
         }
         let kind = {
@@ -706,6 +937,8 @@ impl Serializer<'_> {
         let mut dir: Option<String> = None;
         let mut lang: Option<String> = None;
         let mut epub_type: Option<String> = None;
+        let mut align_attr: Option<&'static str> = None;
+        let mut style_align: Option<&'static str> = None;
         let mut numeric_attrs: Vec<(&'static str, String)> = Vec::new();
 
         for attr in attrs {
@@ -769,6 +1002,12 @@ impl Serializer<'_> {
                         }
                     }
                 }
+                "align" if matches!(tag, "td" | "th") => {
+                    align_attr = allowed_alignment(value);
+                }
+                "style" if matches!(tag, "td" | "th") => {
+                    style_align = style_text_alignment(value);
+                }
                 _ => {}
             }
         }
@@ -818,6 +1057,9 @@ impl Serializer<'_> {
         }
         if let Some(epub_type) = epub_type {
             rendered.push(("epub:type", epub_type));
+        }
+        if let Some(alignment) = style_align.or(align_attr) {
+            rendered.push(("style", format!("text-align: {alignment}")));
         }
         rendered.extend(numeric_attrs);
 
@@ -1039,6 +1281,35 @@ fn sanitize_epub_type(value: &str) -> Option<String> {
     }
 }
 
+fn allowed_alignment(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "left" => Some("left"),
+        "center" => Some("center"),
+        "right" => Some("right"),
+        _ => None,
+    }
+}
+
+fn style_text_alignment(value: &str) -> Option<&'static str> {
+    let mut found = None;
+    for declaration in value.split(';') {
+        let declaration = declaration.trim();
+        if declaration.is_empty() {
+            continue;
+        }
+        let (property, property_value) = declaration.split_once(':')?;
+        if !property.trim().eq_ignore_ascii_case("text-align") {
+            return None;
+        }
+        let alignment = allowed_alignment(property_value)?;
+        if found.is_some() && found != Some(alignment) {
+            return None;
+        }
+        found = Some(alignment);
+    }
+    found
+}
+
 fn bounded_positive(value: &str) -> Option<String> {
     let parsed = value.parse::<u32>().ok()?;
     if (1..=MAX_COLSPAN).contains(&parsed) {
@@ -1207,6 +1478,34 @@ mod tests {
     }
 
     #[test]
+    fn table_cell_alignment_is_preserved_only_for_left_center_right() {
+        let rendered = sanitize(concat!(
+            "<table><tr>",
+            "<th align=\"right\">Sum</th>",
+            "<td style=\"text-align: right\">15.50</td>",
+            "<td style=\"text-align: right; color: red\">bad</td>",
+            "<td align=\"justify\">bad2</td>",
+            "<td align=\"center\">ok</td>",
+            "</tr></table>"
+        ));
+        assert_eq!(rendered.matches("style=\"text-align: right\"").count(), 2);
+        assert!(rendered.contains("<th style=\"text-align: right\">Sum</th>"));
+        assert!(rendered.contains("<td style=\"text-align: right\">15.50</td>"));
+        assert!(rendered.contains("<td style=\"text-align: center\">ok</td>"));
+        assert!(!rendered.contains("color"));
+        assert!(!rendered.contains("justify"));
+        assert_well_formed_xml(&rendered);
+    }
+
+    #[test]
+    fn text_after_more_than_depth_limit_survives_without_tags() {
+        let html = format!("{}Text inside two hundred open boxes.", "<div>".repeat(200));
+        let rendered = sanitize(&html);
+        assert!(rendered.contains("Text inside two hundred open boxes."));
+        assert_well_formed_xml(&rendered);
+    }
+
+    #[test]
     fn blockquote_becomes_callout_aside() {
         let rendered = sanitize("<blockquote><p>Quoted</p></blockquote>");
         assert!(rendered.contains("<aside class=\"callout\"><p>Quoted</p></aside>"));
@@ -1217,6 +1516,7 @@ mod tests {
     fn language_tags_are_bounded_and_well_formed() {
         assert_eq!(sanitize_language_tag("en-US").as_deref(), Some("en-US"));
         assert_eq!(sanitize_language_tag("ja").as_deref(), Some("ja"));
+        assert_eq!(sanitize_language_tag("de_CH").as_deref(), Some("de-CH"));
         assert_eq!(sanitize_language_tag("en\"><x"), None);
         assert_eq!(sanitize_language_tag("not a language"), None);
     }
