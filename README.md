@@ -86,7 +86,7 @@ Common options:
 | `--recursive` | Scan nested folders (`convert-batch` only). |
 | `--api-key TEXT` | Mistral API key for PDF OCR. Falls back to `MISTRAL_API_KEY`; not needed for CBZ. |
 | `--model TEXT` | PDF-only Mistral OCR model name. Default: `mistral-ocr-latest`. |
-| `--language LANG` | Book language as a BCP-47 tag (for example `en`, `de`, `ja`). Omit to detect it from the book; detected values fall back to `en`. |
+| `--language LANG` | Book language as a BCP-47 tag such as `en`, `de-1901` or `zh-Hant`. Incomplete tags such as `en-x` stop conversion. Omit the option to detect the language from the book, with `en` as the fallback. |
 | `--title TEXT` | Explicit book title, overriding detected metadata. |
 | `--author TEXT` | Explicit author, overriding detected metadata. |
 | `--publisher TEXT` | Explicit publisher, overriding detected metadata. |

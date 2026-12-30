@@ -1,3 +1,5 @@
+use oxilangtag::LanguageTag;
+
 use crate::errors::{BaegunError, Result};
 
 const MAX_LANGUAGE_INPUT_LEN: usize = 64;
@@ -12,7 +14,9 @@ pub(crate) fn normalize_tag(raw: &str) -> Option<String> {
 
     let lower = trimmed.to_ascii_lowercase();
     let candidate = named_language(&lower).unwrap_or(trimmed);
-    normalize_bcp47(candidate)
+    LanguageTag::parse_and_normalize(&candidate.replace('_', "-"))
+        .ok()
+        .map(LanguageTag::into_inner)
 }
 
 /// Chooses the explicit configured language, otherwise a detected book language,
@@ -34,50 +38,6 @@ pub(crate) fn validate_configured(value: &str) -> Result<()> {
         "Unsupported language '{}': use a BCP-47 tag such as en, de, or ja, or omit the option to detect it.",
         value.trim()
     )))
-}
-
-fn normalize_bcp47(candidate: &str) -> Option<String> {
-    let mut parts = candidate.split(['-', '_']);
-    let primary = parts.next()?;
-    if !(2..=8).contains(&primary.len())
-        || !primary
-            .chars()
-            .all(|character| character.is_ascii_alphabetic())
-    {
-        return None;
-    }
-
-    let mut normalized = primary.to_ascii_lowercase();
-    for part in parts {
-        if part.is_empty()
-            || part.len() > 8
-            || !part
-                .chars()
-                .all(|character| character.is_ascii_alphanumeric())
-        {
-            return None;
-        }
-
-        normalized.push('-');
-        if part.len() == 4
-            && part
-                .chars()
-                .all(|character| character.is_ascii_alphabetic())
-        {
-            normalized.push_str(&part[..1].to_ascii_uppercase());
-            normalized.push_str(&part[1..].to_ascii_lowercase());
-        } else if part.len() == 2
-            && part
-                .chars()
-                .all(|character| character.is_ascii_alphabetic())
-        {
-            normalized.push_str(&part.to_ascii_uppercase());
-        } else {
-            normalized.push_str(&part.to_ascii_lowercase());
-        }
-    }
-
-    Some(normalized)
 }
 
 fn named_language(lower: &str) -> Option<&'static str> {
@@ -148,6 +108,21 @@ mod tests {
         assert_eq!(normalize_tag("en\"><x"), None);
         assert_eq!(normalize_tag(""), None);
         assert_eq!(normalize_tag("e"), None);
+    }
+
+    #[test]
+    fn incomplete_tags_are_rejected_or_skipped_during_detection() {
+        for tag in ["en-a", "en-x", "de-DE-CH", "en-US-u", "de--DE"] {
+            assert!(validate_configured(tag).is_err(), "{tag}");
+            assert_eq!(super::resolve("", Some(tag)), "en", "{tag}");
+        }
+    }
+
+    #[test]
+    fn preserves_variants_extensions_and_private_use() {
+        for tag in ["de-1901", "en-US-u-ca-gregory", "x-private", "en-x-print"] {
+            assert_eq!(normalize_tag(tag).as_deref(), Some(tag));
+        }
     }
 
     #[test]

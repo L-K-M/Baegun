@@ -32,7 +32,7 @@ No Python runtime or Tk GUI remains in the main architecture.
 - The desktop queue supports per-file removal, and the progress modal includes a cancel button that stops after the current in-flight file.
 - EPUB output marks the first extracted image from the first PDF page as the cover image.
 - EPUB metadata is resolved from explicit config, cover/title-page OCR text, PDF metadata, and best-effort Mistral LLM generation from OCR content when needed.
-- Language tags from config, PDF metadata, OCR/LLM metadata and ComicInfo are normalised to BCP-47; malformed values fall back to `en`, and an explicit configured language always wins. Generated XHTML carries both `xml:lang` and `lang`.
+- Use `oxilangtag` for BCP-47 parsing after mapping language names and replacing underscores. Reject malformed configured tags before conversion. Ignore malformed detected values and fall back to `en` if detection fails. A valid explicit language always wins. Generated XHTML carries both `xml:lang` and `lang`.
 - CBZ metadata is parsed locally from one bounded root `ComicInfo.xml`; explicit config wins. Deleted page records are filtered, and only `Manga=YesAndRightToLeft` enables RTL.
 - Desktop validation resolves `epubcheck` from `PATH`, bundled resources, common Homebrew/MacPorts locations, or `EPUBCHECK_BIN`.
 

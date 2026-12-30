@@ -279,6 +279,7 @@ dependencies = [
  "chrono",
  "crc32fast",
  "jpeg-decoder",
+ "oxilangtag",
  "png 0.18.1",
  "pulldown-cmark",
  "quick-xml",
@@ -2656,6 +2657,15 @@ checksum = "9aa2b01e1d916879f73a53d01d1d6cee68adbb31d6d9177a8cfce093cced1d50"
 dependencies = [
  "futures-core",
  "pin-project-lite",
+]
+
+[[package]]
+name = "oxilangtag"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d3b4eb570abd4a1dcb062c31fd37b832264d9dc7292c3e69acfe926c87b063f"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
