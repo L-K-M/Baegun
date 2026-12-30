@@ -423,7 +423,7 @@ fn collect_image_captions(markdown: &str) -> HashMap<String, String> {
         return HashMap::new();
     };
     let Ok(caption_label_re) = Regex::new(
-        r"(?i)^(fig(?:ure)?\.?|plate|illustration|diagram|chart|map|photo(?:graph)?|abbildung|bild|figura|figur|afbeelding|figuur)(?:\s+([A-Za-z0-9]+(?:[.\-][A-Za-z0-9]+)*))?",
+        r"(?i)^(figure\.?|fig\.?|plate|illustration|diagram|chart|map|photo(?:graph)?|abbildung|abb\.?|bild|tafel|figura|figur|afbeelding|figuur)(?:(?:\s+((?-i:[IVXLCDM]+)|[A-Za-z]?\d+(?:[.\-]\d+)*(?:[A-Za-z]+)?)\b)|[:.])",
     ) else {
         return HashMap::new();
     };
@@ -1048,6 +1048,55 @@ mod tests {
         assert!(described.contains("![Abbildung 2](../images/img-2.jpeg)"));
         assert!(!described.contains("![img-0.jpeg]"));
         assert!(!described.contains("![Figure 1:"));
+    }
+
+    #[test]
+    fn ordinary_sentences_after_pictures_are_not_captions() {
+        let markdown = concat!(
+            "![img-0.jpeg](../images/img-0.jpeg)\n\n",
+            "Mapping the town took two years.\n\n",
+            "![img-1.jpeg](../images/img-1.jpeg)\n\n",
+            "Figures are given in the appendix.\n\n",
+            "![img-2.jpeg](../images/img-2.jpeg)\n\n",
+            "Figure shows the result."
+        );
+        let described = apply_image_descriptions(markdown.to_string());
+        assert!(described.contains("![](../images/img-0.jpeg)"));
+        assert!(described.contains("![](../images/img-1.jpeg)"));
+        assert!(described.contains("![](../images/img-2.jpeg)"));
+        assert!(!described.contains("![Map"));
+        assert!(!described.contains("![Figure"));
+    }
+
+    #[test]
+    fn caption_labels_accept_numbers_and_punctuation() {
+        let markdown = concat!(
+            "![img-0.jpeg](../images/img-0.jpeg)\n\n",
+            "Map: The county in 1850.\n\n",
+            "![img-1.jpeg](../images/img-1.jpeg)\n\n",
+            "Abb. 3: Die Brücke am Fluss.\n\n",
+            "![img-2.jpeg](../images/img-2.jpeg)\n\n",
+            "Tafel IV. Der alte Turm.\n\n",
+            "![img-3.jpeg](../images/img-3.jpeg)\n\n",
+            "Figure 3.4: A detail.\n\n",
+            "![img-4.jpeg](../images/img-4.jpeg)\n\n",
+            "Figure 2a — Another detail.\n\n",
+            "![img-5.jpeg](../images/img-5.jpeg)\n\n",
+            "Plate A1: Final plate.\n\n",
+            "![img-6.jpeg](../images/img-6.jpeg)\n\n",
+            "Figure 12: Twelve.\n\n",
+            "![img-7.jpeg](../images/img-7.jpeg)\n\n",
+            "Map. Another county map."
+        );
+        let described = apply_image_descriptions(markdown.to_string());
+        assert!(described.contains("![Map](../images/img-0.jpeg)"));
+        assert!(described.contains("![Abb. 3](../images/img-1.jpeg)"));
+        assert!(described.contains("![Tafel IV](../images/img-2.jpeg)"));
+        assert!(described.contains("![Figure 3.4](../images/img-3.jpeg)"));
+        assert!(described.contains("![Figure 2a](../images/img-4.jpeg)"));
+        assert!(described.contains("![Plate A1](../images/img-5.jpeg)"));
+        assert!(described.contains("![Figure 12](../images/img-6.jpeg)"));
+        assert!(described.contains("![Map](../images/img-7.jpeg)"));
     }
 
     #[test]
