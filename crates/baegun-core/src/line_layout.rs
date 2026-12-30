@@ -10,6 +10,10 @@ static CONTENTS_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid contents line regex")
 });
 
+static SINGLE_NUMBERED_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(\s*)([0-9]+)\.\s+\S").expect("valid single numbered line regex")
+});
+
 /// Prepares OCR Markdown before it is parsed into HTML.
 ///
 /// OCR returns verse, contents entries, addresses and date lines as consecutive
@@ -57,12 +61,18 @@ fn flush_block(block: &mut Vec<&str>, output: &mut Vec<String>) {
     let is_fence = lines.first().is_some_and(|line| {
         line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~")
     });
+    if lines.len() == 1 && !is_fence {
+        output.push(escape_single_numbered_line(&lines[0]));
+        return;
+    }
     if is_fence || lines.len() < 2 || starts_structural_block(&lines) {
         output.extend(lines);
         return;
     }
 
-    if is_contents_block(&lines) || is_short_line_block(&lines) {
+    if is_contents_block(&lines)
+        || (!looks_like_wrapped_prose(&lines) && is_short_line_block(&lines))
+    {
         for (index, line) in lines.iter().enumerate() {
             if index + 1 < lines.len() {
                 output.push(format!("{}  ", line.trim_end()));
@@ -84,6 +94,25 @@ fn escape_date_line(line: &str) -> String {
     };
     let mut escaped = line.to_owned();
     escaped.insert(period, '\\');
+    escaped
+}
+
+fn escape_single_numbered_line(line: &str) -> String {
+    let Some(captures) = SINGLE_NUMBERED_LINE_RE.captures(line) else {
+        return line.to_owned();
+    };
+    let number = captures.get(2).map(|value| value.as_str()).unwrap_or("");
+    if number == "1" {
+        return line.to_owned();
+    }
+    let Some(digits) = captures.get(2) else {
+        return line.to_owned();
+    };
+    if line.as_bytes().get(digits.end()) != Some(&b'.') {
+        return line.to_owned();
+    }
+    let mut escaped = line.to_owned();
+    escaped.insert(digits.end(), '\\');
     escaped
 }
 
@@ -112,6 +141,37 @@ fn is_contents_block(lines: &[String]) -> bool {
         .filter(|line| CONTENTS_LINE_RE.is_match(line.trim()))
         .count();
     matching >= 2
+}
+
+fn looks_like_wrapped_prose(lines: &[String]) -> bool {
+    if lines.len() < 3 {
+        return false;
+    }
+    let lengths = lines
+        .iter()
+        .map(|line| line.trim().chars().count())
+        .collect::<Vec<_>>();
+    let longest = lengths.iter().copied().max().unwrap_or(0);
+    if longest < 38 {
+        return false;
+    }
+    if lengths[..lengths.len() - 1]
+        .iter()
+        .any(|length| length * 5 < longest * 4)
+    {
+        return false;
+    }
+    let following = &lines[1..];
+    let lowercase_starts = following
+        .iter()
+        .filter(|line| {
+            line.trim_start()
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_lowercase())
+        })
+        .count();
+    lowercase_starts * 2 > following.len()
 }
 
 fn is_short_line_block(lines: &[String]) -> bool {
@@ -190,6 +250,26 @@ mod tests {
         assert!(prepared.contains("| a | b |\n| --- | --- |"));
         assert!(prepared.contains("- one item\n  - nested item"));
         assert!(prepared.contains("code line one\ncode line two"));
+    }
+
+    #[test]
+    fn keeps_narrow_column_of_wrapped_prose_together() {
+        let markdown = "The council met on Tuesday evening in the\nsmall hall behind the library. Nobody had\nexpected a long meeting, but the question of\nthe bridge kept everyone until midnight, and\nin the end the vote was put off until spring.";
+        assert_eq!(prepare_markdown(markdown), markdown);
+    }
+
+    #[test]
+    fn keeps_single_numbered_lines_as_text() {
+        assert_eq!(prepare_markdown("3. Mai"), r"3\. Mai");
+        assert_eq!(
+            prepare_markdown("1987. Ein gutes Jahr"),
+            r"1987\. Ein gutes Jahr"
+        );
+        assert_eq!(prepare_markdown("1. Serve warm."), "1. Serve warm.");
+        assert_eq!(
+            prepare_markdown("1. Mix and sift.\n2. Serve warm."),
+            "1. Mix and sift.\n2. Serve warm."
+        );
     }
 
     #[test]
