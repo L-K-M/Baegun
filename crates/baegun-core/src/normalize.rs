@@ -665,9 +665,16 @@ fn render_markdown_to_html(markdown: &str, allowed_images: &HashSet<String>) -> 
     options.insert(Options::ENABLE_FOOTNOTES);
     options.insert(Options::ENABLE_TASKLISTS);
 
+    let mut math_depth = 0;
     let parser = Parser::new_ext(markdown, options).map(|event| match event {
-        Event::Html(text) | Event::InlineHtml(text) if !html_event_is_known_element(&text) => {
+        Event::Html(text) | Event::InlineHtml(text)
+            if !html_event_is_known_element(&text, &mut math_depth) =>
+        {
             Event::Text(text)
+        }
+        Event::End(pulldown_cmark::TagEnd::HtmlBlock | pulldown_cmark::TagEnd::Paragraph) => {
+            math_depth = 0;
+            event
         }
         other => other,
     });
@@ -926,6 +933,20 @@ mod tests {
         assert!(known.contains("In the middle"));
         assert!(!known.contains("&lt;center&gt;"));
         assert!(!known.contains("alert"));
+    }
+
+    #[test]
+    fn inline_mathml_tags_reach_the_sanitizer() {
+        let rendered = render_markdown_to_html(
+            r#"Before <math><msup><mi onclick="ignore()">x</mi><mn>2</mn></msup></math> after <mi>."#,
+            &HashSet::new(),
+        );
+        assert!(
+            rendered.contains("<msup><mi>x</mi><mn>2</mn></msup></math>"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("after &lt;mi&gt;."), "{rendered}");
+        assert!(!rendered.contains("onclick"));
     }
 
     #[test]

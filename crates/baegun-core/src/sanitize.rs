@@ -430,7 +430,7 @@ pub(crate) fn sanitize_language_tag(value: &str) -> Option<String> {
 /// Returns true for Markdown raw HTML events whose tag is a known HTML element
 /// (or a comment/doctype-like construct). Unknown angle-bracket tags such as
 /// `<Name>` or `List<String>` are treated as text instead of being removed.
-pub(crate) fn html_event_is_known_element(raw: &str) -> bool {
+pub(crate) fn html_event_is_known_element(raw: &str, math_depth: &mut usize) -> bool {
     let trimmed = raw.trim_start();
     let Some(rest) = trimmed.strip_prefix('<') else {
         return true;
@@ -438,6 +438,7 @@ pub(crate) fn html_event_is_known_element(raw: &str) -> bool {
     if rest.starts_with('!') || rest.starts_with('?') {
         return true;
     }
+    let closing = rest.starts_with('/');
     let rest = rest.strip_prefix('/').unwrap_or(rest);
     let name = rest
         .chars()
@@ -446,7 +447,17 @@ pub(crate) fn html_event_is_known_element(raw: &str) -> bool {
     if name.is_empty() {
         return true;
     }
-    is_known_html_element(&name.to_ascii_lowercase())
+    // Markdown can emit each inline MathML tag separately. Pass them to
+    // the namespace-aware sanitizer, but keep literal <mi> in ordinary prose.
+    let name = name.to_ascii_lowercase();
+    if name == "math" {
+        if closing {
+            *math_depth = math_depth.saturating_sub(1);
+        } else if !trimmed.trim_end().ends_with("/>") {
+            *math_depth += 1;
+        }
+    }
+    is_known_html_element(&name) || (*math_depth > 0 && is_allowed_math_element(&name))
 }
 
 fn is_known_html_element(name: &str) -> bool {
@@ -829,8 +840,21 @@ impl Serializer<'_> {
             .map(|node| node.children.clone())
             .unwrap_or_default();
         if depth > MAX_DEPTH {
+            // Flattening an item directly into an ordered or unordered
+            // list would leave bare text where XHTML requires an li.
             for child in children {
+                let is_item = matches!(
+                    &self.dom.nodes.borrow()[child].kind,
+                    NodeKind::Element { name, .. }
+                        if is_html_namespace(&name.ns) && name.local.as_ref() == "li"
+                );
+                if is_item {
+                    self.output.push_str("<li>");
+                }
                 self.render_text_only(child);
+                if is_item {
+                    self.output.push_str("</li>");
+                }
             }
             return;
         }
@@ -1642,6 +1666,20 @@ mod tests {
         assert!(!rendered.contains("color"));
         assert!(!rendered.contains("justify"));
         assert_well_formed_xml(&rendered);
+    }
+
+    #[test]
+    fn depth_limit_keeps_list_items_around_plain_text() {
+        for tag in ["ol", "ul"] {
+            let html = format!(
+                "{}<{tag}><li><b>one</b></li><li>two<script>ignore()</script></li></{tag}>",
+                "<div>".repeat(super::MAX_DEPTH),
+            );
+            let rendered = sanitize(&html);
+            assert!(rendered.contains(&format!("<{tag}><li>one</li><li>two</li></{tag}>")));
+            assert!(!rendered.contains("ignore"));
+            assert_well_formed_xml(&rendered);
+        }
     }
 
     #[test]

@@ -20,7 +20,7 @@ No Python runtime or Tk GUI remains in the main architecture.
 - PDF content is uploaded to Mistral OCR when cache is missed.
 - CBZ content is converted locally without Mistral, OCR, extraction, or cache use.
 - OCR payloads are cached under `.baegun-cache` by default.
-- Rendered chapter fragments and table HTML pass through an HTML5 parser and an explicit XHTML allowlist; scripts, forms, remote images, unsafe URLs and XML-invalid characters are removed instead of regex-repaired.
+- Rendered chapter fragments and table HTML pass through an HTML5 parser and an explicit XHTML allowlist; scripts, forms, remote images, unsafe URLs and XML-invalid characters are removed instead of regex-repaired. Keep allowed inline MathML through Markdown processing, declare it per chapter in the EPUB manifest and preserve list items at the nesting limit.
 - Use `--no-cache` for sensitive documents.
 - Uploaded OCR files are deleted by default unless `--keep-remote-file` is set.
 - Input and output paths that identify the same filesystem file are rejected before cache or network work, before temporary-file creation, and immediately before publication, including noncanonical, symlink, and hard-link aliases where supported.
