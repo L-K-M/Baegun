@@ -110,7 +110,7 @@ baegun cache list [--cache-dir PATH]
 baegun cache clear [--cache-dir PATH]
 ```
 
-OCR cache files are written atomically with owner-only permissions where supported, and the cache is kept under a 512 MiB limit (override with `BAEGUN_CACHE_MAX_BYTES`) by removing the oldest generated entries first. A corrupt entry is treated as a cache miss, and a failed cache write is reported as a warning without discarding the converted book.
+OCR cache files are written atomically with owner-only permissions where supported. There is no cache size limit by default because every entry was paid for; set `BAEGUN_CACHE_MAX_BYTES` to cap it, in which case the oldest generated entries are removed first and the removed entries are reported in the conversion warnings. A corrupt entry is left in place and treated as a cache miss, and a failed cache write is reported as a warning without discarding the converted book.
 
 Input type is selected from a case-insensitive `.pdf` or `.cbz` extension and validated against the file signature. `convert-batch` discovers both formats, preserves relative folder structure for recursive runs (for example `input/nested/a.cbz` -> `output/nested/a.epub`), and suffixes case-insensitive output-name collisions. A PDF only needs an API key on an OCR cache miss; CBZ never uses OCR or the cache.
 

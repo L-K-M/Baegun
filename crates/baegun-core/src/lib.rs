@@ -10,8 +10,8 @@ mod output;
 mod validate;
 
 pub use cache::{
-    cache_stats, clear_cache, list_cache_entries, CacheClearSummary, CacheEntryInfo,
-    CacheEntryKind, CacheStats,
+    cache_stats, clear_cache, eviction_warning, list_cache_entries, CacheClearSummary,
+    CacheEntryInfo, CacheEntryKind, CacheStats, CacheStoreOutcome,
 };
 pub use errors::{BaegunError, ErrorKind, Result};
 pub use models::{
@@ -222,7 +222,8 @@ where
         Some(cache_hit),
     );
 
-    let book_metadata = metadata::resolve_book_metadata(cfg, &pdf_bytes, &ocr_payload, &cache_key);
+    let book_metadata =
+        metadata::resolve_book_metadata(cfg, &pdf_bytes, &ocr_payload, &cache_key, &mut warnings);
     let rendered = normalize::normalize_to_rendered_book(
         &ocr_payload,
         cfg,
@@ -386,11 +387,16 @@ fn store_fresh_ocr_cache(
     payload: &MistralOcrResponse,
     warnings: &mut Vec<String>,
 ) {
-    if let Err(error) = cache::store_cached_ocr(cfg, cache_key, payload) {
-        warnings.push(format!(
+    match cache::store_cached_ocr(cfg, cache_key, payload) {
+        Ok(outcome) => {
+            if let Some(warning) = cache::eviction_warning(&outcome.evicted) {
+                warnings.push(warning);
+            }
+        }
+        Err(error) => warnings.push(format!(
             "The OCR result could not be cached ({}). The book was still converted, but the next run will not reuse this result.",
             error.message
-        ));
+        )),
     }
 }
 

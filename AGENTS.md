@@ -19,7 +19,7 @@ No Python runtime or Tk GUI remains in the main architecture.
 
 - PDF content is uploaded to Mistral OCR when cache is missed.
 - CBZ content is converted locally without Mistral, OCR, extraction, or cache use.
-- OCR payloads are cached under `.baegun-cache` by default in a private directory with atomic writes, a default 512 MiB limit (`BAEGUN_CACHE_MAX_BYTES`), and `baegun cache stats|list|clear` management; corrupt entries are cache misses and a failed cache write is a warning after paid OCR.
+- OCR payloads are cached under `.baegun-cache` by default in a private directory with atomic writes, no default size limit (optional `BAEGUN_CACHE_MAX_BYTES` with eviction warnings), and `baegun cache stats|list|clear` management; corrupt entries are misses and left in place, and a failed cache write is a warning after paid OCR.
 - Use `--no-cache` for sensitive documents.
 - Uploaded OCR files are deleted by default unless `--keep-remote-file` is set.
 - Input and output paths that identify the same filesystem file are rejected before cache or network work, before temporary-file creation, and immediately before publication, including noncanonical, symlink, and hard-link aliases where supported.

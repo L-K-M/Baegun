@@ -2,21 +2,19 @@ use crate::errors::{BaegunError, Result};
 use crate::models::{BookMetadata, ConvertConfig, MistralOcrResponse};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::fs;
-use std::io::Write;
+use std::fs::{self, File};
+use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tempfile::Builder;
 
-/// Default cap for the OCR and metadata cache. Entries over the cap are removed
-/// oldest-first; the entry that was just written is kept even if it alone exceeds it.
-pub const DEFAULT_CACHE_LIMIT_BYTES: u64 = 512 * 1024 * 1024;
-
+/// Optional cap for the OCR and metadata cache. There is no default limit: every
+/// OCR result was paid for, so removing one requires the user to configure
+/// `BAEGUN_CACHE_MAX_BYTES`. Entries over the cap are removed oldest-first; the
+/// entry that was just written is kept even if it alone exceeds it.
 const CACHE_LIMIT_ENV: &str = "BAEGUN_CACHE_MAX_BYTES";
 const OCR_SUFFIX: &str = ".ocr.json";
 const METADATA_SUFFIX: &str = ".metadata.json";
-const MAX_CACHE_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_METADATA_ENTRY_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -48,7 +46,12 @@ pub struct CacheStats {
     pub ocr_entries: usize,
     pub metadata_entries: usize,
     pub total_bytes: u64,
-    pub limit_bytes: u64,
+    pub limit_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CacheStoreOutcome {
+    pub evicted: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
@@ -88,42 +91,46 @@ pub fn metadata_cache_file_path(cfg: &ConvertConfig, cache_key: &str) -> PathBuf
     cfg.cache_dir.join(format!("{cache_key}{METADATA_SUFFIX}"))
 }
 
-pub fn cache_limit_bytes() -> u64 {
+pub fn cache_limit_bytes() -> Option<u64> {
     std::env::var(CACHE_LIMIT_ENV)
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .filter(|value| *value > 0)
-        .unwrap_or(DEFAULT_CACHE_LIMIT_BYTES)
 }
 
-/// Loads a cached OCR payload. A missing, unreadable, oversized, or corrupt entry is
-/// a cache miss; corrupt regular files are removed so they are not parsed again.
+/// Describes entries removed because a user-configured cache limit was reached.
+pub fn eviction_warning(evicted: &[String]) -> Option<String> {
+    if evicted.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "The cache size limit was reached, so these old cache entries were removed: {}. Converting those books again will call the online service again.",
+        evicted.join(", ")
+    ))
+}
+
+/// Loads a cached OCR payload. A missing, unreadable, or corrupt entry is a cache
+/// miss and is left in place; a later successful write can replace it, and we never
+/// delete a paid result the user did not ask us to remove.
 pub fn load_cached_ocr(cfg: &ConvertConfig, cache_key: &str) -> Result<Option<MistralOcrResponse>> {
     if cfg.no_cache {
         return Ok(None);
     }
 
     let path = cache_file_path(cfg, cache_key);
-    let Some(metadata) = regular_file_metadata(&path) else {
+    let Some(_metadata) = regular_file_metadata(&path) else {
         return Ok(None);
     };
-    if metadata.len() > MAX_CACHE_ENTRY_BYTES {
-        let _ = fs::remove_file(&path);
-        return Ok(None);
-    }
-    let Ok(raw) = fs::read_to_string(&path) else {
+    let Ok(file) = File::open(&path) else {
         return Ok(None);
     };
 
-    match serde_json::from_str::<MistralOcrResponse>(&raw) {
+    match serde_json::from_reader::<_, MistralOcrResponse>(BufReader::new(file)) {
         Ok(payload) => {
             tighten_file_permissions(&path);
             Ok(Some(payload))
         }
-        Err(_) => {
-            let _ = fs::remove_file(&path);
-            Ok(None)
-        }
+        Err(_) => Ok(None),
     }
 }
 
@@ -131,9 +138,9 @@ pub fn store_cached_ocr(
     cfg: &ConvertConfig,
     cache_key: &str,
     payload: &MistralOcrResponse,
-) -> Result<()> {
+) -> Result<CacheStoreOutcome> {
     if cfg.no_cache {
-        return Ok(());
+        return Ok(CacheStoreOutcome::default());
     }
 
     store_cached_ocr_with_limit(cfg, cache_key, payload, cache_limit_bytes())
@@ -143,8 +150,8 @@ fn store_cached_ocr_with_limit(
     cfg: &ConvertConfig,
     cache_key: &str,
     payload: &MistralOcrResponse,
-    limit_bytes: u64,
-) -> Result<()> {
+    limit_bytes: Option<u64>,
+) -> Result<CacheStoreOutcome> {
     ensure_cache_dir(&cfg.cache_dir)?;
     let json = serde_json::to_string_pretty(payload).map_err(|error| {
         BaegunError::internal(format!("Failed serializing OCR payload: {error}"))
@@ -152,35 +159,31 @@ fn store_cached_ocr_with_limit(
     let path = cache_file_path(cfg, cache_key);
     write_atomic_private(&cfg.cache_dir, &path, json.as_bytes())?;
 
-    let _ = enforce_cache_limit(&cfg.cache_dir, limit_bytes, Some(&path));
-    Ok(())
+    let evicted = match limit_bytes {
+        Some(limit) => enforce_cache_limit(&cfg.cache_dir, limit, Some(&path)).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    Ok(CacheStoreOutcome { evicted })
 }
 
 /// Loads previously generated (LLM) metadata for this OCR payload, if cached.
 ///
 /// Shares the OCR cache key so it is invalidated by the same inputs. Corrupt cache
-/// files are treated as a miss rather than a hard error.
+/// files are treated as a miss and left in place rather than a hard error.
 pub fn load_cached_metadata(cfg: &ConvertConfig, cache_key: &str) -> Option<BookMetadata> {
     if cfg.no_cache {
         return None;
     }
 
     let path = metadata_cache_file_path(cfg, cache_key);
-    let metadata = regular_file_metadata(&path)?;
-    if metadata.len() > MAX_METADATA_ENTRY_BYTES {
-        let _ = fs::remove_file(&path);
-        return None;
-    }
-    let raw = fs::read_to_string(&path).ok()?;
-    match serde_json::from_str::<BookMetadata>(&raw) {
+    regular_file_metadata(&path)?;
+    let file = File::open(&path).ok()?;
+    match serde_json::from_reader::<_, BookMetadata>(BufReader::new(file)) {
         Ok(metadata) => {
             tighten_file_permissions(&path);
             Some(metadata)
         }
-        Err(_) => {
-            let _ = fs::remove_file(&path);
-            None
-        }
+        Err(_) => None,
     }
 }
 
@@ -188,9 +191,9 @@ pub fn store_cached_metadata(
     cfg: &ConvertConfig,
     cache_key: &str,
     metadata: &BookMetadata,
-) -> Result<()> {
+) -> Result<CacheStoreOutcome> {
     if cfg.no_cache {
-        return Ok(());
+        return Ok(CacheStoreOutcome::default());
     }
 
     store_cached_metadata_with_limit(cfg, cache_key, metadata, cache_limit_bytes())
@@ -200,8 +203,8 @@ fn store_cached_metadata_with_limit(
     cfg: &ConvertConfig,
     cache_key: &str,
     metadata: &BookMetadata,
-    limit_bytes: u64,
-) -> Result<()> {
+    limit_bytes: Option<u64>,
+) -> Result<CacheStoreOutcome> {
     ensure_cache_dir(&cfg.cache_dir)?;
     let json = serde_json::to_string_pretty(metadata).map_err(|error| {
         BaegunError::internal(format!("Failed serializing generated metadata: {error}"))
@@ -209,8 +212,11 @@ fn store_cached_metadata_with_limit(
     let path = metadata_cache_file_path(cfg, cache_key);
     write_atomic_private(&cfg.cache_dir, &path, json.as_bytes())?;
 
-    let _ = enforce_cache_limit(&cfg.cache_dir, limit_bytes, Some(&path));
-    Ok(())
+    let evicted = match limit_bytes {
+        Some(limit) => enforce_cache_limit(&cfg.cache_dir, limit, Some(&path)).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    Ok(CacheStoreOutcome { evicted })
 }
 
 pub fn cache_stats(cache_dir: &Path) -> CacheStats {
@@ -370,7 +376,10 @@ fn cache_entry_kind(path: &Path) -> Option<CacheEntryKind> {
     let (key, kind) = if let Some(key) = name.strip_suffix(OCR_SUFFIX) {
         (key, CacheEntryKind::Ocr)
     } else {
-        (name.strip_suffix(METADATA_SUFFIX)?, CacheEntryKind::Metadata)
+        (
+            name.strip_suffix(METADATA_SUFFIX)?,
+            CacheEntryKind::Metadata,
+        )
     };
     is_cache_key(key).then_some(kind)
 }
@@ -379,14 +388,18 @@ fn is_cache_key(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn enforce_cache_limit(cache_dir: &Path, limit_bytes: u64, protected: Option<&Path>) -> Result<()> {
+fn enforce_cache_limit(
+    cache_dir: &Path,
+    limit_bytes: u64,
+    protected: Option<&Path>,
+) -> Result<Vec<String>> {
     let mut files = list_cache_files(cache_dir)?;
     let mut total = files
         .iter()
         .map(|file| file.size_bytes)
         .fold(0_u64, u64::saturating_add);
     if total <= limit_bytes {
-        return Ok(());
+        return Ok(Vec::new());
     }
 
     files.sort_by(|left, right| {
@@ -394,6 +407,7 @@ fn enforce_cache_limit(cache_dir: &Path, limit_bytes: u64, protected: Option<&Pa
             .cmp(&right.modified)
             .then_with(|| left.path.cmp(&right.path))
     });
+    let mut evicted = Vec::new();
     for file in files {
         if total <= limit_bytes {
             break;
@@ -402,14 +416,22 @@ fn enforce_cache_limit(cache_dir: &Path, limit_bytes: u64, protected: Option<&Pa
             continue;
         }
         match fs::remove_file(&file.path) {
-            Ok(()) => total = total.saturating_sub(file.size_bytes),
+            Ok(()) => {
+                total = total.saturating_sub(file.size_bytes);
+                evicted.push(
+                    file.path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| file.path.display().to_string()),
+                );
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 total = total.saturating_sub(file.size_bytes);
             }
             Err(_) => {}
         }
     }
-    Ok(())
+    Ok(evicted)
 }
 
 fn format_timestamp(time: SystemTime) -> String {
@@ -443,10 +465,10 @@ fn tighten_directory_permissions(_path: &Path) {}
 #[cfg(test)]
 mod tests {
     use super::{
-        cache_file_path, cache_stats, clear_cache, compute_cache_key, list_cache_entries,
-        load_cached_metadata, load_cached_ocr, metadata_cache_file_path, store_cached_metadata,
-        store_cached_metadata_with_limit, store_cached_ocr, store_cached_ocr_with_limit,
-        CacheEntryKind,
+        cache_file_path, cache_stats, clear_cache, compute_cache_key, eviction_warning,
+        list_cache_entries, load_cached_metadata, load_cached_ocr, metadata_cache_file_path,
+        store_cached_metadata, store_cached_metadata_with_limit, store_cached_ocr,
+        store_cached_ocr_with_limit, CacheEntryKind,
     };
     use crate::models::{BookMetadata, ConvertConfig, MistralOcrResponse, TableFormat};
     use std::fs;
@@ -548,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_cache_entry_is_removed_and_treated_as_miss() {
+    fn corrupt_cache_entry_is_a_miss_and_is_left_in_place() {
         let root = temp_cache_dir("corrupt");
         let cfg = config_with_cache(root.clone(), false);
         fs::create_dir_all(&root).expect("cache dir should be created");
@@ -559,7 +581,58 @@ mod tests {
         assert!(load_cached_ocr(&cfg, &key)
             .expect("corrupt cache should be a miss")
             .is_none());
-        assert!(!path.exists(), "corrupt cache entry should be removed");
+        assert!(
+            path.exists(),
+            "corrupt cache entry must not be deleted by a read"
+        );
+
+        let _ = fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[test]
+    fn large_cache_entry_survives_two_loads() {
+        let root = temp_cache_dir("large-read");
+        let cfg = config_with_cache(root.clone(), false);
+        fs::create_dir_all(&root).expect("cache dir should be created");
+        let key = "9".repeat(64);
+        let path = cache_file_path(&cfg, &key);
+        let file = fs::File::create(&path).expect("large sparse cache file should be created");
+        file.set_len(257 * 1024 * 1024)
+            .expect("sparse cache file should be resized");
+        drop(file);
+
+        assert!(load_cached_ocr(&cfg, &key).unwrap().is_none());
+        assert!(load_cached_ocr(&cfg, &key).unwrap().is_none());
+        assert_eq!(
+            fs::metadata(&path).unwrap().len(),
+            257 * 1024 * 1024,
+            "a read must never delete a large cache entry"
+        );
+
+        let _ = fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[test]
+    fn batch_over_the_old_default_limit_keeps_all_entries() {
+        let root = temp_cache_dir("batch-unlimited");
+        let cfg = config_with_cache(root.clone(), false);
+        fs::create_dir_all(&root).expect("cache dir should be created");
+        for digit in ["7", "8"] {
+            let key = digit.repeat(64);
+            let path = cache_file_path(&cfg, &key);
+            let file = fs::File::create(&path).unwrap();
+            file.set_len(300 * 1024 * 1024).unwrap();
+            drop(file);
+        }
+
+        let outcome =
+            store_cached_ocr_with_limit(&cfg, &"6".repeat(64), &sample_payload("new"), None)
+                .unwrap();
+
+        assert!(outcome.evicted.is_empty());
+        for digit in ["6", "7", "8"] {
+            assert!(cache_file_path(&cfg, &digit.repeat(64)).exists());
+        }
 
         let _ = fs::remove_dir_all(root.parent().unwrap());
     }
@@ -634,13 +707,18 @@ mod tests {
 
         let old_key = "1".repeat(64);
         let new_key = "2".repeat(64);
-        store_cached_ocr_with_limit(&cfg, &old_key, &payload, u64::MAX).unwrap();
+        store_cached_ocr_with_limit(&cfg, &old_key, &payload, None).unwrap();
         let one_entry_size = fs::metadata(cache_file_path(&cfg, &old_key)).unwrap().len();
         std::thread::sleep(std::time::Duration::from_millis(20));
-        store_cached_ocr_with_limit(&cfg, &new_key, &payload, one_entry_size + 16).unwrap();
+        let outcome =
+            store_cached_ocr_with_limit(&cfg, &new_key, &payload, Some(one_entry_size + 16))
+                .unwrap();
 
         assert!(!cache_file_path(&cfg, &old_key).exists());
         assert!(cache_file_path(&cfg, &new_key).exists());
+        assert_eq!(outcome.evicted, vec![format!("{old_key}.ocr.json")]);
+        let warning = eviction_warning(&outcome.evicted).expect("eviction should warn");
+        assert!(warning.contains(&format!("{old_key}.ocr.json")));
 
         let stats = cache_stats(&root);
         assert_eq!(stats.entries, 1);
@@ -657,7 +735,7 @@ mod tests {
         let payload = sample_payload("this single entry is larger than the tiny limit");
 
         let key = "3".repeat(64);
-        store_cached_ocr_with_limit(&cfg, &key, &payload, 1).unwrap();
+        store_cached_ocr_with_limit(&cfg, &key, &payload, Some(1)).unwrap();
         assert!(cache_file_path(&cfg, &key).exists());
         assert_eq!(list_cache_entries(&root).unwrap().len(), 1);
 
@@ -723,19 +801,21 @@ mod tests {
         let payload = sample_payload("larger payload to consume the limit");
         let old_key = "5".repeat(64);
         let new_key = "6".repeat(64);
-        store_cached_ocr_with_limit(&cfg, &old_key, &payload, u64::MAX).unwrap();
+        store_cached_ocr_with_limit(&cfg, &old_key, &payload, None).unwrap();
         let old_size = fs::metadata(cache_file_path(&cfg, &old_key)).unwrap().len();
         std::thread::sleep(std::time::Duration::from_millis(20));
-        store_cached_metadata_with_limit(
+        let outcome = store_cached_metadata_with_limit(
             &cfg,
             &new_key,
             &BookMetadata {
                 title: Some("Title".to_string()),
                 ..BookMetadata::default()
             },
-            old_size + 1,
+            Some(old_size + 1),
         )
         .unwrap();
+
+        assert_eq!(outcome.evicted, vec![format!("{old_key}.ocr.json")]);
 
         assert!(!cache_file_path(&cfg, &old_key).exists());
         assert!(metadata_cache_file_path(&cfg, &new_key).exists());

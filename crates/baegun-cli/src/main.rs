@@ -346,11 +346,17 @@ fn run_cache(args: CacheArgs) -> Result<(), BaegunError> {
                     stats.entries, stats.ocr_entries, stats.metadata_entries
                 );
             }
-            println!(
-                "Size: {} of {} limit",
-                format_bytes(stats.total_bytes),
-                format_bytes(stats.limit_bytes)
-            );
+            match stats.limit_bytes {
+                Some(limit) => println!(
+                    "Size: {} of {} limit",
+                    format_bytes(stats.total_bytes),
+                    format_bytes(limit)
+                ),
+                None => println!(
+                    "Size: {} (no limit; set BAEGUN_CACHE_MAX_BYTES to cap it)",
+                    format_bytes(stats.total_bytes)
+                ),
+            }
             Ok(())
         }
         CacheCommand::List => {
