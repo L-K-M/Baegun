@@ -56,7 +56,7 @@ fn write_epub(book: &RenderedBook, file: &mut File) -> Result<()> {
     zip.write_all(build_content_opf(book).as_bytes())
         .map_err(io_error("OEBPS/content.opf"))?;
 
-    if let Some(cover_image) = book.cover_image.as_ref().filter(|_| !book.fixed_layout) {
+    if let Some(cover_image) = book.cover_image.as_ref().filter(|_| needs_cover_page(book)) {
         zip.start_file("OEBPS/text/cover.xhtml", deflated)
             .map_err(zip_error("OEBPS/text/cover.xhtml"))?;
         zip.write_all(build_cover_xhtml(book, cover_image).as_bytes())
@@ -91,6 +91,23 @@ fn write_epub(book: &RenderedBook, file: &mut File) -> Result<()> {
     })?;
 
     Ok(())
+}
+
+/// A dedicated cover page is only needed when the cover image is not already
+/// shown in the reading order. Otherwise the reader would see the same picture
+/// twice at the start of the book; the manifest still marks it as the cover.
+fn needs_cover_page(book: &RenderedBook) -> bool {
+    if book.fixed_layout {
+        return false;
+    }
+    let Some(cover_image) = book.cover_image.as_deref() else {
+        return false;
+    };
+    let reference = format!("../images/{cover_image}");
+    !book
+        .chapters
+        .iter()
+        .any(|chapter| chapter.xhtml.contains(&reference))
 }
 
 fn container_xml() -> &'static str {
@@ -287,7 +304,7 @@ fn build_content_opf(book: &RenderedBook) -> String {
     let mut spine = String::new();
     let spreads = fixed_layout_spreads(book);
 
-    if book.cover_image.is_some() && !book.fixed_layout {
+    if needs_cover_page(book) {
         manifest.push_str(
             "    <item id=\"cover\" href=\"text/cover.xhtml\" media-type=\"application/xhtml+xml\"/>\n",
         );
@@ -733,7 +750,7 @@ fn io_error(path: &str) -> impl Fn(std::io::Error) -> BaegunError + '_ {
 mod tests {
     use super::{build_content_opf, package_and_publish};
     use crate::errors::{BaegunError, ErrorKind, Result};
-    use crate::models::{PageProgressionDirection, RenderedBook, RenderedChapter};
+    use crate::models::{ImageAsset, PageProgressionDirection, RenderedBook, RenderedChapter};
     use crate::output::{ensure_destination_is_distinct, open_source_distinct_from_destination};
     use std::ffi::OsString;
     use std::fs::{self, File};
@@ -899,6 +916,31 @@ mod tests {
     fn content_opf_omits_mathml_property_without_math() {
         let opf = build_content_opf(&sample_book());
         assert!(!opf.contains("properties=\"mathml\""));
+    }
+
+    #[test]
+    fn cover_page_is_omitted_when_cover_image_appears_in_a_chapter() {
+        let mut book = sample_book();
+        book.cover_image = Some("cover.jpg".to_string());
+        book.images.push(ImageAsset {
+            file_name: "cover.jpg".to_string(),
+            media_type: "image/jpeg".to_string(),
+            bytes: Vec::new(),
+        });
+        book.chapters[0].xhtml =
+            "<html><body><img src=\"../images/cover.jpg\" alt=\"Cover\" /></body></html>"
+                .to_string();
+
+        let opf = build_content_opf(&book);
+        assert!(!opf.contains("href=\"text/cover.xhtml\""));
+        assert!(!opf.contains("idref=\"cover\""));
+        assert!(opf.contains("properties=\"cover-image\""));
+
+        let mut unused_cover = sample_book();
+        unused_cover.cover_image = Some("cover.jpg".to_string());
+        let opf_with_cover_page = build_content_opf(&unused_cover);
+        assert!(opf_with_cover_page.contains("href=\"text/cover.xhtml\""));
+        assert!(opf_with_cover_page.contains("idref=\"cover\""));
     }
 
     #[test]
