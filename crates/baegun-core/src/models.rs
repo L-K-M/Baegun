@@ -48,6 +48,7 @@ pub struct ConvertConfig {
     pub output_epub: PathBuf,
     pub api_key: Option<String>,
     pub model: String,
+    pub pages: Option<String>,
     pub title: Option<String>,
     pub author: Option<String>,
     pub language: String,

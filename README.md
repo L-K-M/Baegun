@@ -90,6 +90,9 @@ Common options:
 | `--title TEXT` | Explicit book title, overriding detected metadata. |
 | `--author TEXT` | Explicit author, overriding detected metadata. |
 | `--publisher TEXT` | Explicit publisher, overriding detected metadata. |
+| `--pages RANGE` | PDF-only 1-based page selection, for example `1-10` or `1,3,5-7`. The selection is included in the OCR cache key. |
+| `--preview` | PDF-only shortcut for `--pages 1-10`, useful for trying the first ten pages before paying for the whole book. |
+| `--estimate` | Print the estimated PDF page count and approximate OCR cost without converting or calling the service. Also works with `convert-batch`. |
 | `--table-format html\|markdown` | PDF-only extracted table format. Default: `html`. |
 | `--extract-header true\|false` | PDF-only OCR header extraction. Default: `true`. |
 | `--extract-footer true\|false` | PDF-only OCR footer extraction. Default: `true`. |
@@ -116,6 +119,16 @@ baegun cache clear [--cache-dir PATH]
 ```
 
 OCR cache files are written atomically with owner-only permissions where supported. There is no cache size limit by default because every entry was paid for; set `BAEGUN_CACHE_MAX_BYTES` to cap it, in which case the oldest generated entries are removed first and the removed entries are reported in the conversion warnings. A corrupt entry is left in place and treated as a cache miss, and a failed cache write is reported as a warning without discarding the converted book.
+
+Preflight example:
+
+```bash
+baegun convert --estimate book.pdf
+baegun convert --preview book.pdf -o preview.epub
+baegun convert book.pdf --pages 1-10,20 -o selected.epub
+```
+
+The estimate uses local page objects, including Flate-compressed `/ObjStm` object streams (or the largest page-tree `/Count`), and the December 2026 OCR price of $4 per 1,000 pages shown at https://docs.mistral.ai/models/ocr-4-1; it never contacts the service. In the desktop window, the line under the queue shows the pending PDFs, approximate pages and approximate cost. Page selections are 1-based and converted to the service's 0-based `pages` ranges. Selecting pages on a CBZ file is rejected because CBZ conversion is local and already free.
 
 Input type is selected from a case-insensitive `.pdf` or `.cbz` extension and validated against the file signature. `convert-batch` discovers both formats, preserves relative folder structure for recursive runs (for example `input/nested/a.cbz` -> `output/nested/a.epub`), and suffixes case-insensitive output-name collisions. A PDF only needs an API key on an OCR cache miss; CBZ never uses OCR or the cache.
 

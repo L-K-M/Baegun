@@ -151,6 +151,9 @@ Notable options:
 - `--model` (default `mistral-ocr-latest`)
 - `--language` (optional BCP-47 tag; empty means detect from the book, falling back to `en`; an explicit tag such as `en` always wins)
 - `--title`, `--author`, `--publisher` (explicit metadata overrides)
+- `--pages RANGE` (PDF-only 1-based page selection, e.g. `1-10` or `1,3,5-7`; included in cache key)
+- `--preview` (PDF-only `1-10` pages)
+- `--estimate` (local PDF page count and approximate OCR cost, no conversion)
 - `--table-format html|markdown`
 - `--extract-header true|false`
 - `--extract-footer true|false`

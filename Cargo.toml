@@ -17,6 +17,7 @@ anyhow = "1.0"
 base64 = "0.23"
 chrono = { version = "0.4", features = ["clock"] }
 crc32fast = "1.5"
+flate2 = "1.1"
 clap = { version = "4.5", features = ["derive"] }
 jpeg-decoder = { version = "0.3", default-features = false }
 oxilangtag = "0.1.6"

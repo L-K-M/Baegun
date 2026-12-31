@@ -8,6 +8,7 @@ mod mistral;
 mod models;
 mod normalize;
 mod output;
+mod pages;
 mod remote;
 mod service;
 mod validate;
@@ -21,6 +22,10 @@ pub use models::{
     BookMetadata, ConvertConfig, ConvertProgress, ConvertStage, ConvertSummary, MistralOcrResponse,
     OcrImage, OcrPage, OcrTable, PageProgressionDirection, RemoteCleanup, RemoteCleanupStatus,
     SourceFormat, TableFormat, ValidationResult,
+};
+pub use pages::{
+    estimate_ocr_cost_usd, estimate_pdf_page_count, PageSelection,
+    DECEMBER_2026_OCR_USD_PER_1000_PAGES, OCR_PRICING_URL,
 };
 pub use validate::DEFAULT_EPUBCHECK_TIMEOUT_SECS;
 
@@ -104,7 +109,14 @@ where
 {
     match detect_source_format(&cfg.input_pdf)? {
         SourceFormat::Pdf => convert_pdf_impl(cfg, on_progress),
-        SourceFormat::Cbz => convert_cbz_impl(cfg, on_progress),
+        SourceFormat::Cbz => {
+            if cfg.pages.is_some() {
+                return Err(BaegunError::bad_args(
+                    "Page selection is only supported for PDF input; CBZ archives are converted locally page by page.",
+                ));
+            }
+            convert_cbz_impl(cfg, on_progress)
+        }
     }
 }
 
@@ -132,6 +144,9 @@ where
     F: FnMut(&ConvertProgress),
 {
     language::validate_configured(&cfg.language)?;
+    if let Some(spec) = cfg.pages.as_deref() {
+        PageSelection::parse(spec).map_err(BaegunError::bad_args)?;
+    }
     let total_steps = if cfg.validate { 6 } else { 5 };
 
     emit_progress(
@@ -463,6 +478,7 @@ mod tests {
             output_epub: PathBuf::from("out.epub"),
             api_key: None,
             model: "mistral-ocr-latest".to_string(),
+            pages: None,
             title: None,
             author: None,
             language: "en".to_string(),

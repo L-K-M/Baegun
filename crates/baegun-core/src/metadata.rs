@@ -1906,6 +1906,7 @@ trailer << /Root 1 0 R /Info 9 0 R /Encrypt 8 0 R >>";
             output_epub: PathBuf::from("out.epub"),
             api_key: None,
             model: "mistral-ocr-latest".to_string(),
+            pages: None,
             title: None,
             author: None,
             language: "en".to_string(),

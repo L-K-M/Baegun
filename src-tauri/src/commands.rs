@@ -1,5 +1,6 @@
 use baegun_core::{
-    convert_to_epub_with_progress, ConvertConfig, ConvertProgress, ConvertStage, TableFormat,
+    convert_to_epub_with_progress, estimate_ocr_cost_usd, estimate_pdf_page_count, ConvertConfig,
+    ConvertProgress, ConvertStage, TableFormat,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -15,6 +16,8 @@ pub struct ConvertRequest {
     pub output_path: Option<String>,
     pub api_key: Option<String>,
     pub model: Option<String>,
+    pub pages: Option<String>,
+    pub preview: Option<bool>,
     pub title: Option<String>,
     pub author: Option<String>,
     pub language: Option<String>,
@@ -50,6 +53,14 @@ pub struct ApiKeyStatus {
     pub configured: bool,
 }
 
+#[derive(Debug, Serialize)]
+pub struct InputEstimate {
+    pub path: String,
+    pub kind: String,
+    pub pages: Option<usize>,
+    pub estimated_cost_usd: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ConvertProgressEvent {
     pub input_path: String,
@@ -79,12 +90,28 @@ pub async fn convert_book(
         .map_err(|error| format!("Failed resolving app cache directory: {error}"))?;
 
     let epubcheck_bin = resolve_epubcheck_bin(&app);
+    let pages = if request.preview.unwrap_or(false) {
+        if request
+            .pages
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        {
+            return Err(
+                "Preview and an explicit page selection cannot be combined. Use one of them."
+                    .to_string(),
+            );
+        }
+        Some(String::from("1-10"))
+    } else {
+        request.pages.clone().filter(|value| !value.trim().is_empty())
+    };
 
     let cfg = build_convert_config(
         request,
         input_path,
         output_path,
         api_key,
+        pages,
         cache_dir,
         epubcheck_bin,
     )?;
@@ -198,6 +225,61 @@ fn environment_api_key() -> Option<String> {
 }
 
 #[tauri::command]
+pub async fn estimate_inputs(paths: Vec<String>) -> Result<Vec<InputEstimate>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        paths
+            .into_iter()
+            .map(estimate_input)
+            .collect::<Result<Vec<_>, String>>()
+    })
+    .await
+    .map_err(|error| format!("Estimate task failed to join: {error}"))?
+}
+
+fn estimate_input(path: String) -> Result<InputEstimate, String> {
+    let source = PathBuf::from(&path);
+    crate::ipc_policy::validate_estimate_path(&source)?;
+    let extension = source
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if extension == "cbz" {
+        return Ok(InputEstimate {
+            path,
+            kind: String::from("cbz"),
+            pages: None,
+            estimated_cost_usd: None,
+        });
+    }
+    if extension != "pdf" {
+        return Ok(InputEstimate {
+            path,
+            kind: String::from("other"),
+            pages: None,
+            estimated_cost_usd: None,
+        });
+    }
+    let pages = estimate_pdf_pages(&source);
+    let estimated_cost_usd = pages.map(estimate_ocr_cost_usd);
+    Ok(InputEstimate {
+        path,
+        kind: String::from("pdf"),
+        pages,
+        estimated_cost_usd,
+    })
+}
+
+fn estimate_pdf_pages(path: &Path) -> Option<usize> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > 512 * 1024 * 1024 {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    estimate_pdf_page_count(&bytes)
+}
+
+#[tauri::command]
 pub async fn is_directory(path: String) -> Result<bool, String> {
     Ok(PathBuf::from(path).is_dir())
 }
@@ -212,6 +294,7 @@ fn build_convert_config(
     input_path: PathBuf,
     output_path: PathBuf,
     api_key: Option<String>,
+    pages: Option<String>,
     cache_dir: PathBuf,
     epubcheck_bin: String,
 ) -> Result<ConvertConfig, String> {
@@ -231,6 +314,7 @@ fn build_convert_config(
         model: request
             .model
             .unwrap_or_else(|| String::from("mistral-ocr-latest")),
+        pages,
         title: request.title,
         author: request.author,
         language: request.language.unwrap_or_default(),
@@ -475,6 +559,7 @@ mod tests {
             input.clone(),
             output.clone(),
             None,
+            None,
             cache_dir.clone(),
             "epubcheck".to_string(),
         )
@@ -506,6 +591,7 @@ mod tests {
             request,
             input,
             output.clone(),
+            None,
             None,
             cache_dir.clone(),
             "epubcheck".to_string(),

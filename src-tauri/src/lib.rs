@@ -16,6 +16,7 @@ pub fn run() {
             commands::api_key_status,
             commands::store_api_key,
             commands::clear_api_key,
+            commands::estimate_inputs,
             commands::get_system_colors,
             updates::check_self_update,
             updates::open_release_url

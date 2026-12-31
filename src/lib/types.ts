@@ -13,6 +13,8 @@ export interface ConvertRequest {
   output_path?: string | null;
   api_key?: string | null;
   model?: string;
+  pages?: string | null;
+  preview?: boolean;
   title?: string | null;
   author?: string | null;
   language?: string;
@@ -33,6 +35,13 @@ export interface ApiKeyStatus {
   stored: boolean;
   environment: boolean;
   configured: boolean;
+}
+
+export interface InputEstimate {
+  path: string;
+  kind: 'pdf' | 'cbz' | 'other';
+  pages: number | null;
+  estimated_cost_usd: number | null;
 }
 
 export interface ConvertResponse {

@@ -5,6 +5,7 @@ import type {
   ConvertProgressEvent,
   ConvertRequest,
   ConvertResponse,
+  InputEstimate,
   SystemColors
 } from './types';
 
@@ -37,6 +38,10 @@ export class TauriService {
 
   static async clearApiKey(): Promise<ApiKeyStatus> {
     return await invoke('clear_api_key');
+  }
+
+  static async estimateInputs(paths: string[]): Promise<InputEstimate[]> {
+    return await invoke('estimate_inputs', { paths });
   }
 
   static async isDirectory(path: string): Promise<boolean> {

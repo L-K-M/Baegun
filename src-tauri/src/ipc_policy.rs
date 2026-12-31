@@ -168,6 +168,19 @@ fn is_expected_output_name(input_stem: &str, output_name: &str) -> bool {
     !counter.is_empty() && counter.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+/// Validates a path used only for a local, read-only estimate.
+pub(crate) fn validate_estimate_path(path: &Path) -> Result<(), String> {
+    if path.as_os_str().is_empty() || !path.is_absolute() {
+        return Err(format!("Estimate path must be absolute: {}", path.display()));
+    }
+    let metadata = fs::metadata(path)
+        .map_err(|error| format!("Cannot read estimate path '{}': {error}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!("Estimate path is not a regular file: {}", path.display()));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::validate_conversion_paths;

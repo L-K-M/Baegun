@@ -557,6 +557,20 @@ fn converts_cbz_to_fixed_layout_epub_without_ocr() {
 }
 
 #[test]
+fn cbz_rejects_page_selection() {
+    let workspace = TestWorkspace::new("cbz-page-selection");
+    let input_cbz = workspace.path("book.cbz");
+    let output_epub = workspace.path("book.epub");
+    write_cbz(&input_cbz, &[("page-1.png", &png_with_text("page", "ONE"))]);
+
+    let mut cfg = fixture_config(input_cbz, output_epub, workspace.path("cache"));
+    cfg.pages = Some("1-10".to_string());
+    let error = convert_to_epub(&cfg).expect_err("CBZ page selection should be rejected");
+    assert_eq!(error.kind, ErrorKind::BadArgs);
+    assert!(error.message.contains("only supported for PDF"));
+}
+
+#[test]
 fn cbz_rejects_path_traversal_entries() {
     let workspace = TestWorkspace::new("cbz-traversal");
     let input_cbz = workspace.path("bad.cbz");
@@ -615,6 +629,7 @@ fn fixture_config(input_pdf: PathBuf, output_epub: PathBuf, cache_dir: PathBuf) 
         output_epub,
         api_key: None,
         model: "mistral-ocr-latest".to_string(),
+        pages: None,
         title: None,
         author: None,
         language: String::new(),
