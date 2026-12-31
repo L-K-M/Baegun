@@ -1,3 +1,4 @@
+use crate::cancel::{cancelled_error, check_cancel, sleep_interruptible, CancelToken};
 use crate::errors::{BaegunError, Result};
 use crate::models::{
     BookMetadata, ConvertConfig, MistralOcrResponse, RemoteCleanup, RemoteCleanupStatus,
@@ -47,14 +48,16 @@ struct ChatMessage {
     content: String,
 }
 
-pub(crate) fn run_mistral_ocr(
+pub(crate) fn run_mistral_ocr_with_cancel(
     cfg: &ConvertConfig,
     pdf_bytes: &[u8],
     source_filename: &str,
+    cancel: &CancelToken,
 ) -> Result<OcrOutcome> {
     let api_key = cfg.api_key.as_deref().ok_or_else(|| {
         BaegunError::bad_args("Missing API key. Pass --api-key or set MISTRAL_API_KEY.")
     })?;
+    check_cancel(cancel)?;
 
     let client = Client::builder()
         .timeout(Duration::from_secs(300))
@@ -76,7 +79,11 @@ pub(crate) fn run_mistral_ocr(
         Ok(file_id) => file_id,
         Err(error) => return Err(append_cleanup_messages(error, &pending_messages)),
     };
-    let ocr_result = perform_ocr_with_retries(&client, api_key, cfg, &file_id);
+    let ocr_result = if cancel.is_cancelled() {
+        Err(cancelled_error())
+    } else {
+        perform_ocr_with_retries(&client, api_key, cfg, &file_id, cancel)
+    };
 
     let mut warnings = pending_messages;
     let cleanup = if cfg.keep_remote_file {
@@ -271,6 +278,7 @@ fn perform_ocr_with_retries(
     api_key: &str,
     cfg: &ConvertConfig,
     file_id: &str,
+    cancel: &CancelToken,
 ) -> Result<MistralOcrResponse> {
     // Always request image payloads so the first page image can become the EPUB cover.
     let mut request_payload = json!({
@@ -295,6 +303,7 @@ fn perform_ocr_with_retries(
     let mut cut_retried = false;
 
     loop {
+        check_cancel(cancel)?;
         attempt += 1;
 
         let response = client
@@ -316,7 +325,9 @@ fn perform_ocr_with_retries(
                     Err(_) => {
                         if !cut_retried {
                             cut_retried = true;
-                            thread::sleep(sleep_duration);
+                            if !sleep_interruptible(sleep_duration, cancel) {
+                                return Err(cancelled_error());
+                            }
                             sleep_duration = sleep_duration.saturating_mul(2);
                             continue;
                         }
@@ -359,7 +370,9 @@ fn perform_ocr_with_retries(
                         Some(header_delay) => sleep_duration.max(header_delay),
                         None => sleep_duration,
                     };
-                    thread::sleep(delay.min(service::MAX_RETRY_DELAY));
+                    if !sleep_interruptible(delay.min(service::MAX_RETRY_DELAY), cancel) {
+                        return Err(cancelled_error());
+                    }
                     sleep_duration = sleep_duration.saturating_mul(2);
                     continue;
                 }
@@ -377,7 +390,9 @@ fn perform_ocr_with_retries(
             }
             Err(error) => {
                 if attempt < max_attempts {
-                    thread::sleep(sleep_duration);
+                    if !sleep_interruptible(sleep_duration, cancel) {
+                        return Err(cancelled_error());
+                    }
                     sleep_duration = sleep_duration.saturating_mul(2);
                     continue;
                 }

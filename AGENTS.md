@@ -30,7 +30,7 @@ No Python runtime or Tk GUI remains in the main architecture.
 - The desktop app Settings dialog includes a shortcut link to the Mistral API key page.
 - After at least one successful conversion, the desktop app can open the selected target output folder.
 - During desktop conversions, backend stage progress events are emitted and shown in the progress modal. PDF uses input, OCR, normalize, package, optional validate, and complete; CBZ omits OCR/cache work.
-- The desktop queue supports per-file removal, and the progress modal includes a cancel button that stops after the current in-flight file.
+- The desktop queue supports per-file removal, and the progress modal includes a cancel button that stops the running conversion cooperatively (retry sleeps, network cleanup, stage boundaries) and the remaining queue; OCR requests already in flight finish or time out, uploaded files are still deleted, and a paid OCR answer is cached before stopping.
 - EPUB output marks the first extracted image from the first PDF page as the cover image.
 - EPUB metadata is resolved from explicit config, cover/title-page OCR text, PDF metadata, and best-effort Mistral LLM generation from OCR content when needed.
 - Use `oxilangtag` for BCP-47 parsing after mapping language names and replacing underscores. Reject malformed configured tags before conversion. Ignore malformed detected values and fall back to `en` if detection fails. A valid explicit language always wins. Generated XHTML carries both `xml:lang` and `lang`.

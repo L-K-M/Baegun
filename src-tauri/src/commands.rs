@@ -1,6 +1,6 @@
 use baegun_core::{
-    convert_to_epub_with_progress, estimate_ocr_cost_usd, estimate_pdf_page_count, ConvertConfig,
-    ConvertProgress, ConvertStage, TableFormat,
+    convert_to_epub_with_progress_and_cancel, estimate_ocr_cost_usd, estimate_pdf_page_count,
+    CancelToken, ConvertConfig, ConvertProgress, ConvertStage, TableFormat,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -9,6 +9,11 @@ use std::path::{Path, PathBuf};
 use tauri::{Emitter, Manager};
 
 const CONVERT_PROGRESS_EVENT: &str = "baegun://convert-progress";
+
+#[derive(Default)]
+pub struct ConversionControl {
+    current: std::sync::Mutex<Option<CancelToken>>,
+}
 
 #[derive(Debug, Deserialize)]
 pub struct ConvertRequest {
@@ -116,28 +121,50 @@ pub async fn convert_book(
         epubcheck_bin,
     )?;
 
+    let cancel = CancelToken::new();
+    {
+        let control = app.state::<ConversionControl>();
+        let mut current = control
+            .current
+            .lock()
+            .map_err(|_| "Conversion control lock failed.".to_string())?;
+        if current.as_ref().is_some_and(|token| !token.is_cancelled()) {
+            return Err("A conversion is already running.".to_string());
+        }
+        *current = Some(cancel.clone());
+    }
+
     let progress_input_path = cfg.input_pdf.to_string_lossy().to_string();
     let progress_output_path = cfg.output_epub.to_string_lossy().to_string();
     let app_handle = app.clone();
+    let cancel_for_task = cancel.clone();
 
-    let summary = tauri::async_runtime::spawn_blocking(move || {
-        convert_to_epub_with_progress(&cfg, |progress: &ConvertProgress| {
-            let event = ConvertProgressEvent {
-                input_path: progress_input_path.clone(),
-                output_path: progress_output_path.clone(),
-                stage: progress.stage,
-                step: progress.step,
-                total_steps: progress.total_steps,
-                message: progress.message.clone(),
-                cache_hit: progress.cache_hit,
-            };
+    let join_result = tauri::async_runtime::spawn_blocking(move || {
+        convert_to_epub_with_progress_and_cancel(
+            &cfg,
+            |progress: &ConvertProgress| {
+                let event = ConvertProgressEvent {
+                    input_path: progress_input_path.clone(),
+                    output_path: progress_output_path.clone(),
+                    stage: progress.stage,
+                    step: progress.step,
+                    total_steps: progress.total_steps,
+                    message: progress.message.clone(),
+                    cache_hit: progress.cache_hit,
+                };
 
-            let _ = app_handle.emit(CONVERT_PROGRESS_EVENT, event);
-        })
+                let _ = app_handle.emit(CONVERT_PROGRESS_EVENT, event);
+            },
+            &cancel_for_task,
+        )
     })
-    .await
-    .map_err(|error| format!("Conversion task failed to join: {error}"))?
-    .map_err(|error| error.message)?;
+    .await;
+    if let Ok(mut current) = app.state::<ConversionControl>().current.lock() {
+        *current = None;
+    }
+    let summary = join_result
+        .map_err(|error| format!("Conversion task failed to join: {error}"))?
+        .map_err(|error| error.message)?;
 
     let (validation_warnings, validation_errors) = summary
         .validation
@@ -277,6 +304,22 @@ fn estimate_pdf_pages(path: &Path) -> Option<usize> {
     }
     let bytes = std::fs::read(path).ok()?;
     estimate_pdf_page_count(&bytes)
+}
+
+#[tauri::command]
+pub fn cancel_conversion(app: tauri::AppHandle) -> Result<bool, String> {
+    let control = app.state::<ConversionControl>();
+    let current = control
+        .current
+        .lock()
+        .map_err(|_| "Conversion control lock failed.".to_string())?;
+    match current.as_ref() {
+        Some(token) => {
+            token.cancel();
+            Ok(true)
+        }
+        None => Ok(false),
+    }
 }
 
 #[tauri::command]

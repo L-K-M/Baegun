@@ -1,3 +1,4 @@
+use crate::cancel::{check_cancel, CancelToken};
 use crate::errors::{BaegunError, Result};
 use crate::language;
 use crate::models::{
@@ -69,7 +70,8 @@ struct ComicInfoPage {
     front_cover: bool,
 }
 
-pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize)> {
+pub(crate) fn load_cbz(cfg: &ConvertConfig, cancel: &CancelToken) -> Result<(RenderedBook, usize)> {
+    check_cancel(cancel)?;
     if cfg.comic_mode {
         return Err(BaegunError::bad_args(
             "--comic is PDF-only; CBZ files are always rendered as fixed-layout image pages.",
@@ -95,12 +97,13 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize)> {
         ))
     })?;
 
-    let descriptors = inspect_archive(&mut archive)?;
+    let descriptors = inspect_archive(&mut archive, cancel)?;
     let mut comic_info = ComicInfo::default();
     let mut pages = Vec::new();
     let mut total_expanded = 0_u64;
 
     for descriptor in descriptors {
+        check_cancel(cancel)?;
         let bytes = read_entry(&mut archive, &descriptor, &mut total_expanded)?;
         match descriptor.kind {
             EntryKind::ComicInfo => comic_info = parse_comic_info(&bytes)?,
@@ -154,12 +157,16 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig) -> Result<(RenderedBook, usize)> {
             "ComicInfo.xml marks every CBZ image page as deleted.",
         ));
     }
+    check_cancel(cancel)?;
     let page_count = pages.len();
     let rendered = render_book(cfg, comic_info, pages, cover_page, source_hash);
     Ok((rendered, page_count))
 }
 
-fn inspect_archive(archive: &mut ZipArchive<File>) -> Result<Vec<EntryDescriptor>> {
+fn inspect_archive(
+    archive: &mut ZipArchive<File>,
+    cancel: &CancelToken,
+) -> Result<Vec<EntryDescriptor>> {
     if archive.len() > MAX_ARCHIVE_ENTRIES {
         return Err(BaegunError::bad_args(format!(
             "CBZ archive has {} entries; limit is {MAX_ARCHIVE_ENTRIES}.",
@@ -172,6 +179,7 @@ fn inspect_archive(archive: &mut ZipArchive<File>) -> Result<Vec<EntryDescriptor
     let mut declared_total_expanded = 0_u64;
 
     for index in 0..archive.len() {
+        check_cancel(cancel)?;
         let entry = archive
             .by_index(index)
             .map_err(|error| map_entry_error(index, error))?;

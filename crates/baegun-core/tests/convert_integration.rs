@@ -1,6 +1,7 @@
 use baegun_core::{
     convert_pdf_to_epub, convert_pdf_to_epub_with_progress, convert_to_epub,
-    convert_to_epub_with_progress, ConvertConfig, ConvertStage, ErrorKind, TableFormat,
+    convert_to_epub_with_progress, convert_to_epub_with_progress_and_cancel, CancelToken,
+    ConvertConfig, ConvertStage, ErrorKind, TableFormat,
 };
 use sha2::{Digest, Sha256};
 use std::env;
@@ -276,6 +277,44 @@ fn progress_callback_reports_expected_stage_sequence() {
     assert!(stages.contains(&ConvertStage::PackageEpub));
     assert!(!stages.contains(&ConvertStage::Validate));
     assert_eq!(stages.last(), Some(&ConvertStage::Complete));
+}
+
+#[test]
+fn pre_canceled_pdf_conversion_writes_no_output() {
+    let workspace = TestWorkspace::new("cancel-pdf");
+    let input_pdf = workspace.path("input/book.pdf");
+    let output_epub = workspace.path("output/book.epub");
+    let cache_dir = workspace.path("cache");
+    fs::create_dir_all(input_pdf.parent().unwrap()).unwrap();
+    let pdf_bytes = b"%PDF-1.4\n% cancellation fixture\n";
+    fs::write(&input_pdf, pdf_bytes).unwrap();
+    let cfg = fixture_config(input_pdf, output_epub.clone(), cache_dir);
+    seed_cache_from_fixture(&cfg, pdf_bytes);
+
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let error = convert_to_epub_with_progress_and_cancel(&cfg, |_| {}, &cancel)
+        .expect_err("pre-canceled conversion should stop");
+    assert_eq!(error.kind, ErrorKind::Internal);
+    assert!(error.message.contains("cancelled"));
+    assert!(!output_epub.exists());
+}
+
+#[test]
+fn pre_canceled_cbz_conversion_writes_no_output() {
+    let workspace = TestWorkspace::new("cancel-cbz");
+    let input_cbz = workspace.path("book.cbz");
+    let output_epub = workspace.path("output/book.epub");
+    write_cbz(&input_cbz, &[("page-1.png", &png_with_text("page", "ONE"))]);
+    let cfg = fixture_config(input_cbz, output_epub.clone(), workspace.path("cache"));
+
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let error = convert_to_epub_with_progress_and_cancel(&cfg, |_| {}, &cancel)
+        .expect_err("pre-canceled CBZ conversion should stop");
+    assert_eq!(error.kind, ErrorKind::Internal);
+    assert!(error.message.contains("cancelled"));
+    assert!(!output_epub.exists());
 }
 
 #[test]

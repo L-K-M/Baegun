@@ -193,7 +193,7 @@
     const stageLabel = STAGE_LABELS[progress.stage] ?? 'Progress';
     stageStep = progress.step;
     stageTotal = progress.total_steps;
-    const cancelSuffix = cancelRequested ? ' (cancel requested)' : '';
+    const cancelSuffix = cancelRequested ? ' (stopping)' : '';
     statusMessage = `${basename(progress.input_path)} · ${stageLabel}: ${progress.message}${cancelSuffix}`;
   }
 
@@ -601,10 +601,11 @@
     }
 
     cancelRequested = true;
+    void TauriService.cancelConversion();
     if (activeJobPath) {
-      statusMessage = `Cancel requested. Finishing ${basename(activeJobPath)}...`;
+      statusMessage = `Stopping ${basename(activeJobPath)}...`;
     } else {
-      statusMessage = 'Cancel requested.';
+      statusMessage = 'Stopping...';
     }
   }
 
@@ -687,10 +688,18 @@
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        updateJob(job.id, {
-          status: 'error',
-          message
-        });
+        if (cancelRequested && message.toLowerCase().includes('cancel')) {
+          updateJob(job.id, {
+            status: 'pending',
+            message: 'Stopped before completion.',
+            outputPath: undefined
+          });
+        } else {
+          updateJob(job.id, {
+            status: 'error',
+            message
+          });
+        }
       }
 
       progressCurrent += 1;
@@ -1040,7 +1049,7 @@
         <p class="modal-meta">{progressCurrent} of {progressTotal} complete</p>
         <div class="progress-modal-actions">
           <Button onclick={requestCancelConversion} disabled={cancelRequested}>
-            {cancelRequested ? 'Canceling...' : 'Cancel'}
+            {cancelRequested ? 'Stopping...' : 'Cancel'}
           </Button>
         </div>
       </div>

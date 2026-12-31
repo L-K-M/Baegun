@@ -44,6 +44,10 @@ export class TauriService {
     return await invoke('estimate_inputs', { paths });
   }
 
+    static async cancelConversion(): Promise<boolean> {
+    return await invoke('cancel_conversion');
+  }
+
   static async isDirectory(path: string): Promise<boolean> {
     return await invoke('is_directory', { path });
   }
