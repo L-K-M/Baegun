@@ -1,5 +1,5 @@
 use crate::errors::{BaegunError, Result};
-use crate::models::RenderedBook;
+use crate::models::{PageProgressionDirection, RenderedBook};
 use crate::output::AtomicOutput;
 use std::fs::File;
 use std::io::Write;
@@ -195,11 +195,97 @@ fn build_cover_xhtml(book: &RenderedBook, cover_image: &str) -> String {
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PageSpread {
+    Left,
+    Right,
+    Center,
+}
+
+impl PageSpread {
+    const fn property(self) -> &'static str {
+        match self {
+            Self::Left => "page-spread-left",
+            Self::Right => "page-spread-right",
+            Self::Center => "rendition:page-spread-center",
+        }
+    }
+}
+
+fn fixed_layout_spreads(book: &RenderedBook) -> Vec<PageSpread> {
+    if !book.fixed_layout || book.chapters.is_empty() {
+        return Vec::new();
+    }
+    let dimensions = book
+        .chapters
+        .iter()
+        .map(|chapter| chapter_viewport(&chapter.xhtml))
+        .collect::<Vec<_>>();
+    let normal = dimensions
+        .iter()
+        .filter_map(|value| *value)
+        .filter(|(width, height)| *width > 0 && *height > 0)
+        .collect::<Vec<_>>();
+    if normal.is_empty() {
+        return Vec::new();
+    }
+    let mut aspects = normal
+        .iter()
+        .map(|(width, height)| *width as f32 / *height as f32)
+        .collect::<Vec<_>>();
+    aspects.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
+    let median_aspect = aspects[aspects.len() / 2];
+    let mut widths = normal.iter().map(|(width, _)| *width).collect::<Vec<_>>();
+    widths.sort_unstable();
+    let median_width = widths[widths.len() / 2];
+
+    let start_left = book.page_progression_direction == PageProgressionDirection::RightToLeft;
+    let mut spreads = Vec::with_capacity(book.chapters.len());
+    let mut next_left = start_left;
+    for dimension in dimensions {
+        let is_spread = dimension.is_some_and(|(width, height)| {
+            if normal.len() < 3 {
+                return false;
+            }
+            let aspect = width as f32 / height as f32;
+            aspect >= median_aspect * 1.75 && width >= median_width.saturating_mul(3) / 2
+        });
+        if is_spread {
+            spreads.push(PageSpread::Center);
+            next_left = !start_left;
+            continue;
+        }
+        let side = if next_left {
+            PageSpread::Left
+        } else {
+            PageSpread::Right
+        };
+        next_left = !next_left;
+        spreads.push(side);
+    }
+    spreads
+}
+
+fn chapter_viewport(xhtml: &str) -> Option<(u32, u32)> {
+    let marker = "name=\"viewport\" content=\"width=";
+    let start = xhtml.find(marker)? + marker.len();
+    let rest = &xhtml[start..];
+    let width_end = rest.find(',')?;
+    let width = rest[..width_end].trim().parse::<u32>().ok()?;
+    let after_width = &rest[width_end + 1..];
+    let height_start = after_width.find("height=")? + "height=".len();
+    let after_height = &after_width[height_start..];
+    let height_end = after_height.find('"')?;
+    let height = after_height[..height_end].trim().parse::<u32>().ok()?;
+    Some((width, height))
+}
+
 fn build_content_opf(book: &RenderedBook) -> String {
     let mut manifest = String::from(
         "    <item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>\n    <item id=\"css\" href=\"styles/book.css\" media-type=\"text/css\"/>\n",
     );
     let mut spine = String::new();
+    let spreads = fixed_layout_spreads(book);
 
     if book.cover_image.is_some() && !book.fixed_layout {
         manifest.push_str(
@@ -208,7 +294,7 @@ fn build_content_opf(book: &RenderedBook) -> String {
         spine.push_str("    <itemref idref=\"cover\"/>\n");
     }
 
-    for chapter in &book.chapters {
+    for (index, chapter) in book.chapters.iter().enumerate() {
         let properties = if chapter.xhtml.contains("<math") {
             " properties=\"mathml\""
         } else {
@@ -218,7 +304,14 @@ fn build_content_opf(book: &RenderedBook) -> String {
             "    <item id=\"{}\" href=\"text/{}\" media-type=\"application/xhtml+xml\"{properties}/>\n",
             chapter.id, chapter.file_name
         ));
-        spine.push_str(&format!("    <itemref idref=\"{}\"/>\n", chapter.id));
+        let property = spreads
+            .get(index)
+            .map(|spread| format!(" properties=\"{}\"", spread.property()))
+            .unwrap_or_default();
+        spine.push_str(&format!(
+            "    <itemref idref=\"{}\"{}/>\n",
+            chapter.id, property
+        ));
     }
 
     for (index, image) in book.images.iter().enumerate() {
@@ -347,7 +440,9 @@ fn build_content_opf(book: &RenderedBook) -> String {
         current_utc_timestamp()
     );
     let rendition_meta = if book.fixed_layout {
-        "    <meta property=\"rendition:layout\">pre-paginated</meta>\n    <meta property=\"rendition:orientation\">auto</meta>\n    <meta property=\"rendition:spread\">none</meta>\n".to_string()
+        String::from(
+            "    <meta property=\"rendition:layout\">pre-paginated</meta>\n    <meta property=\"rendition:orientation\">auto</meta>\n    <meta property=\"rendition:spread\">auto</meta>\n",
+        )
     } else {
         String::new()
     };
@@ -700,6 +795,81 @@ mod tests {
         let opf = build_content_opf(&book);
         assert!(opf.contains("<dc:creator id=\"creator\">Carroll, Lewis</dc:creator>"));
         assert!(!opf.contains("creator-2"));
+    }
+
+    #[test]
+    fn spine_marks_page_spreads_and_centers_double_pages() {
+        let mut book = sample_book();
+        book.fixed_layout = true;
+        book.chapters = vec![
+            test_page("page-0001", 600, 837),
+            test_page("page-0002", 600, 837),
+            test_page("page-0003", 600, 837),
+            test_page("page-0004", 1200, 837),
+            test_page("page-0005", 600, 837),
+        ];
+        let opf = build_content_opf(&book);
+        assert!(opf.contains("<meta property=\"rendition:spread\">auto</meta>"));
+        assert!(opf.contains("<itemref idref=\"page-0001\" properties=\"page-spread-right\"/>"));
+        assert!(opf.contains("<itemref idref=\"page-0002\" properties=\"page-spread-left\"/>"));
+        assert!(opf.contains("<itemref idref=\"page-0003\" properties=\"page-spread-right\"/>"));
+        assert!(opf.contains(
+            "<itemref idref=\"page-0004\" properties=\"rendition:page-spread-center\"/>"
+        ));
+        assert!(opf.contains("<itemref idref=\"page-0005\" properties=\"page-spread-left\"/>"));
+    }
+
+    #[test]
+    fn centered_spread_after_left_page_restarts_with_left() {
+        let mut book = sample_book();
+        book.fixed_layout = true;
+        book.chapters = vec![
+            test_page("page-0001", 600, 837),
+            test_page("page-0002", 600, 837),
+            test_page("page-0003", 1200, 837),
+            test_page("page-0004", 600, 837),
+        ];
+        let opf = build_content_opf(&book);
+        assert!(opf.contains("<itemref idref=\"page-0001\" properties=\"page-spread-right\"/>"));
+        assert!(opf.contains("<itemref idref=\"page-0002\" properties=\"page-spread-left\"/>"));
+        assert!(opf.contains(
+            "<itemref idref=\"page-0003\" properties=\"rendition:page-spread-center\"/>"
+        ));
+        assert!(opf.contains("<itemref idref=\"page-0004\" properties=\"page-spread-left\"/>"));
+    }
+
+    #[test]
+    fn right_to_left_book_starts_on_left_and_restarts_right_after_centered_spread() {
+        let mut book = sample_book();
+        book.fixed_layout = true;
+        book.page_progression_direction = PageProgressionDirection::RightToLeft;
+        book.chapters = vec![
+            test_page("page-0001", 600, 837),
+            test_page("page-0002", 600, 837),
+            test_page("page-0003", 600, 837),
+            test_page("page-0004", 1200, 837),
+            test_page("page-0005", 600, 837),
+        ];
+        let opf = build_content_opf(&book);
+        assert!(opf.contains("<itemref idref=\"page-0001\" properties=\"page-spread-left\"/>"));
+        assert!(opf.contains("<itemref idref=\"page-0002\" properties=\"page-spread-right\"/>"));
+        assert!(opf.contains("<itemref idref=\"page-0003\" properties=\"page-spread-left\"/>"));
+        assert!(opf.contains(
+            "<itemref idref=\"page-0004\" properties=\"rendition:page-spread-center\"/>"
+        ));
+        assert!(opf.contains("<itemref idref=\"page-0005\" properties=\"page-spread-right\"/>"));
+    }
+
+    fn test_page(id: &str, width: u32, height: u32) -> RenderedChapter {
+        RenderedChapter {
+            id: id.to_string(),
+            title: id.to_string(),
+            file_name: format!("{id}.xhtml"),
+            markdown: String::new(),
+            xhtml: format!(
+                "<html><head><meta name=\"viewport\" content=\"width={width}, height={height}\" /></head></html>"
+            ),
+        }
     }
 
     #[test]
