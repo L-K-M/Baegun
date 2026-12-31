@@ -58,4 +58,3 @@ pub fn probe_pdf_ocr_plan(cfg: &ConvertConfig, pdf_path: &Path) -> Result<OcrPla
         }),
     }
 }
-

@@ -368,8 +368,12 @@ fn join_decision(previous: &str, next: &str, document_words: &HashSet<String>) -
         .filter(|character| character.is_alphabetic())
         .collect::<Vec<_>>();
     let previous_is_title = previous_letters.len() >= 4
-        && previous_letters.iter().all(|character| !character.is_lowercase())
-        && previous_letters.iter().any(|character| character.is_uppercase());
+        && previous_letters
+            .iter()
+            .all(|character| !character.is_lowercase())
+        && previous_letters
+            .iter()
+            .any(|character| character.is_uppercase());
     let uppercase_continuation = next_char.is_uppercase()
         && last_char.is_alphabetic()
         && last_char != ','
@@ -987,10 +991,7 @@ mod tests {
                 "Bulkington. Let me only say that it fared with him.",
             ],
         );
-        assert!(
-            joined.contains("grave of Bulkington."),
-            "{joined}"
-        );
+        assert!(joined.contains("grave of Bulkington."), "{joined}");
 
         let joined = join(
             &pages,
@@ -1027,7 +1028,10 @@ mod tests {
     #[test]
     fn joins_split_cjk_text_without_a_latin_space() {
         let pages = vec![page(0, "", None, None), page(1, "", None, None)];
-        let joined = join(&pages, &["山路を登りながら、こう考え", "た。次の文へ進む。"]);
+        let joined = join(
+            &pages,
+            &["山路を登りながら、こう考え", "た。次の文へ進む。"],
+        );
         assert!(joined.contains("こう考えた。"), "{joined}");
         assert!(!joined.contains("こう考え た。"), "{joined}");
     }

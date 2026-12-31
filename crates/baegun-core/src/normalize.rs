@@ -5,14 +5,11 @@ use crate::line_layout::prepare_markdown;
 use crate::math::{escape_currency_dollars, render_math};
 use crate::models::{
     BookExtras, BookMetadata, ConvertConfig, ImageAsset, ImageBytes, MistralOcrResponse, OcrPage,
-    OcrTable,
-    PageProgressionDirection, RenderedBook, RenderedChapter, TableFormat,
+    OcrTable, PageProgressionDirection, RenderedBook, RenderedChapter, TableFormat,
 };
 use crate::notes::FootnoteStore;
-use crate::sanitize::{
-    escape_xml_attribute, html_event_is_known_element, sanitize_xhtml_fragment,
-};
 use crate::page_text::join_pages;
+use crate::sanitize::{escape_xml_attribute, html_event_is_known_element, sanitize_xhtml_fragment};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use pulldown_cmark::{html, CowStr, Event, Options, Parser};
@@ -1655,11 +1652,10 @@ fn xml_escape(input: &str) -> String {
 mod tests {
     use super::{
         apply_image_descriptions, decode_ocr_image_base64, extract_images, is_rtl_language,
-        is_simple_page_label, normalize_scene_breaks, page_break_marker,
-        render_markdown_to_html, replace_image_placeholders, replace_table_placeholders,
-        replace_table_reference, resolve_comic_page_image_path, split_into_chapters,
-        wrap_xhtml_document,
-        merge_continued_tables_across_pages,
+        is_simple_page_label, merge_continued_tables_across_pages, normalize_scene_breaks,
+        page_break_marker, render_markdown_to_html, replace_image_placeholders,
+        replace_table_placeholders, replace_table_reference, resolve_comic_page_image_path,
+        split_into_chapters, wrap_xhtml_document,
     };
     use crate::models::{OcrImage, OcrPage, OcrTable, TableFormat};
     use serde_json::json;
@@ -1920,7 +1916,10 @@ mod tests {
         let described = apply_image_descriptions(markdown.to_string());
         assert_eq!(described, markdown);
 
-        let rendered = render_markdown_to_html(&described, &HashSet::from(["../images/map.jpeg".to_string()]));
+        let rendered = render_markdown_to_html(
+            &described,
+            &HashSet::from(["../images/map.jpeg".to_string()]),
+        );
         assert!(rendered.contains("alt=\"A map of the town\""));
     }
 
@@ -1931,7 +1930,10 @@ mod tests {
             "Figure 2: Error over speed."
         );
         let described = apply_image_descriptions(markdown.to_string());
-        let rendered = render_markdown_to_html(&described, &HashSet::from(["../images/img-0.jpeg".to_string()]));
+        let rendered = render_markdown_to_html(
+            &described,
+            &HashSet::from(["../images/img-0.jpeg".to_string()]),
+        );
         assert!(rendered.contains("alt=\"Figure 2\""));
     }
 
@@ -2325,12 +2327,17 @@ mod tests {
 
     #[test]
     fn renders_verse_line_breaks_and_keeps_dates_as_text() {
-        let verse =
-            render_markdown_to_html("How doth the little crocodile\nImprove his shining tail,", &HashSet::new());
+        let verse = render_markdown_to_html(
+            "How doth the little crocodile\nImprove his shining tail,",
+            &HashSet::new(),
+        );
         assert!(verse.contains("crocodile<br />"));
         assert!(verse.contains("Improve his shining tail,"));
 
-        let letter = render_markdown_to_html("Anna Muster\nBeispielweg 3\n\n12. März 1987", &HashSet::new());
+        let letter = render_markdown_to_html(
+            "Anna Muster\nBeispielweg 3\n\n12. März 1987",
+            &HashSet::new(),
+        );
         assert!(letter.contains("Anna Muster<br />"));
         assert!(letter.contains("Beispielweg 3"));
         assert!(letter.contains("12. März 1987"));
@@ -2338,7 +2345,7 @@ mod tests {
     }
 
     #[test]
-        fn renders_scripts_and_formulas_without_raw_tex() {
+    fn renders_scripts_and_formulas_without_raw_tex() {
         let rendered = render_markdown_to_html(
             "The area is 20 m$^{2}$ and $f_0 = \\frac{c}{2L}$ with $v < 60$.",
             &HashSet::new(),
@@ -2563,5 +2570,4 @@ mod tests {
         assert_eq!(extracted.images[0].media_type, "image/jpeg");
         assert_eq!(extracted.images[0].file_name, "img-0.jpeg");
     }
-
 }

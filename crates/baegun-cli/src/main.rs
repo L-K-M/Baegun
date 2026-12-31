@@ -617,6 +617,7 @@ fn run_batch_serial(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_batch_parallel(
     items: &[WorkItem],
     options: &CommonConvertArgs,
@@ -1627,7 +1628,7 @@ mod tests {
     }
 
     #[test]
-        fn preview_and_page_selection_are_normalized_or_rejected() {
+    fn preview_and_page_selection_are_normalized_or_rejected() {
         assert_eq!(resolve_pages(true, None).unwrap(), Some("1-10".to_string()));
         assert_eq!(
             resolve_pages(false, Some(" 3, 1-2 ")).unwrap(),

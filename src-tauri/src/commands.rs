@@ -121,7 +121,10 @@ pub async fn convert_book(
         }
         Some(String::from("1-10"))
     } else {
-        request.pages.clone().filter(|value| !value.trim().is_empty())
+        request
+            .pages
+            .clone()
+            .filter(|value| !value.trim().is_empty())
     };
 
     let cfg = build_convert_config(
@@ -824,7 +827,7 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
-        fn temporary_folder(name: &str) -> PathBuf {
+    fn temporary_folder(name: &str) -> PathBuf {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock after epoch")
@@ -879,5 +882,4 @@ mod tests {
         assert!(error.contains("is not a folder"));
         let _ = std::fs::remove_dir_all(&root);
     }
-
 }

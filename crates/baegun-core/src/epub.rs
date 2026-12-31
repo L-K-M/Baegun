@@ -698,12 +698,7 @@ fn build_content_opf(book: &RenderedBook) -> String {
         .extras
         .source_url
         .as_ref()
-        .map(|source_url| {
-            format!(
-                "    <dc:source>{}</dc:source>\n",
-                xml_escape(source_url)
-            )
-        })
+        .map(|source_url| format!("    <dc:source>{}</dc:source>\n", xml_escape(source_url)))
         .unwrap_or_default();
     let date_meta = match book.extras.date.as_ref() {
         Some(date) => format!("    <dc:date>{}</dc:date>\n", xml_escape(date)),

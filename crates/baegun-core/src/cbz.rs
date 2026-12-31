@@ -190,9 +190,10 @@ pub(crate) fn load_cbz(
                                 })?;
                                 let offset = spool_offset;
                                 let length = image.bytes.len() as u64;
-                                spool_offset = spool_offset.checked_add(length).ok_or_else(|| {
-                                    BaegunError::internal("CBZ page spool size overflowed.")
-                                })?;
+                                spool_offset =
+                                    spool_offset.checked_add(length).ok_or_else(|| {
+                                        BaegunError::internal("CBZ page spool size overflowed.")
+                                    })?;
                                 ImageBytes::Spooled {
                                     file: Arc::clone(spool),
                                     offset,
@@ -1431,16 +1432,6 @@ mod tests {
             height: 1,
             bytes: ImageBytes::Memory(vec![index]),
         }
-    }
-
-    fn append_png_chunk(output: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-        output.extend_from_slice(&(data.len() as u32).to_be_bytes());
-        output.extend_from_slice(kind);
-        output.extend_from_slice(data);
-        let mut crc = crc32fast::Hasher::new();
-        crc.update(kind);
-        crc.update(data);
-        output.extend_from_slice(&crc.finalize().to_be_bytes());
     }
 
     #[test]
