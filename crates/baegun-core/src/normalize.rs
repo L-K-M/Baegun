@@ -314,8 +314,14 @@ fn extract_images(pages: &[OcrPage], include_images: bool) -> Result<ExtractedIm
                 .entry(page.index)
                 .or_default()
                 .insert(image.id.clone(), area);
-            let file_name =
-                unique_asset_name(&image.id, page.index, index, extension, &mut used_filenames);
+            let file_extension = matching_image_extension(&image.id, media_type, extension);
+            let file_name = unique_asset_name(
+                &image.id,
+                page.index,
+                index,
+                &file_extension,
+                &mut used_filenames,
+            );
 
             if include_images {
                 page_maps
@@ -1539,6 +1545,21 @@ fn render_comic_page_xhtml(title: &str, language: &str, image_src: &str) -> Stri
     )
 }
 
+fn matching_image_extension(original_id: &str, media_type: &str, sniffed: &str) -> String {
+    let original_extension = original_id
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase());
+    let matches = matches!(
+        (media_type, original_extension.as_deref()),
+        ("image/jpeg", Some("jpg" | "jpeg")) | ("image/png", Some("png"))
+    );
+    if matches {
+        original_extension.unwrap_or_else(|| sniffed.to_owned())
+    } else {
+        sniffed.to_owned()
+    }
+}
+
 fn unique_asset_name(
     original_id: &str,
     page_index: usize,
@@ -2516,6 +2537,30 @@ mod tests {
         assert!(!rendered.contains("&amp;amp;"));
         assert_eq!(rendered.matches("<br />").count(), 1);
         assert!(!rendered.contains("<img"));
+    }
+
+    #[test]
+    fn jpeg_image_keeps_matching_original_extension() {
+        let valid_jpeg = "/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAAaADAAQAAAABAAAAAQAAAAD/7QA4UGhvdG9zaG9wIDMuMAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZjwCyBOmACZjs+EJ+/8AAEQgAAQABAwEiAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/bAEMAAgICAgICAwICAwUDAwMFBgUFBQUGCAYGBgYGCAoICAgICAgKCgoKCgoKCgwMDAwMDA4ODg4ODw8PDw8PDw8PD//bAEMBAgICBAQEBwQEBxALCQsQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEP/dAAQAAf/aAAwDAQACEQMRAD8A/fyiiigD/9k=";
+        let pages = vec![OcrPage {
+            index: 0,
+            markdown: String::new(),
+            images: vec![crate::models::OcrImage {
+                id: String::from("img-0.jpeg"),
+                image_base64: Some(valid_jpeg.to_string()),
+                extra: HashMap::new(),
+            }],
+            tables: Vec::new(),
+            hyperlinks: Vec::new(),
+            header: None,
+            footer: None,
+            dimensions: None,
+        }];
+
+        let extracted = extract_images(&pages, true).expect("valid JPEG should be kept");
+        assert_eq!(extracted.images.len(), 1);
+        assert_eq!(extracted.images[0].media_type, "image/jpeg");
+        assert_eq!(extracted.images[0].file_name, "img-0.jpeg");
     }
 
 }
