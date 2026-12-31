@@ -1,0 +1,165 @@
+{
+  "about": "Rust packages whose archive in the cargo registry carries no licence file. Each names the texts in this folder that stand in, and why. Every package here has to be in Cargo.lock; the test in src-tauri/tests/notices.rs checks that the other way round.",
+  "crates": {
+    "alloc-stdlib-0.2.4": {
+      "files": [
+        "crates/alloc-stdlib-0.2.4-LICENSE"
+      ],
+      "reason": "The archive carries no licence file. The text is the LICENSE of the project at the tag of the release (0.2.4)."
+    },
+    "block2-0.6.2": {
+      "files": [
+        "crates/objc2-LICENSE.md",
+        "standard/MIT.txt"
+      ],
+      "reason": "The archive carries no licence file. The first text is the licence statement of the project at the tag of the release (block2-0.6.2), which names the MIT license; the second is the body of that license."
+    },
+    "objc2-0.6.4": {
+      "files": [
+        "crates/objc2-LICENSE.md",
+        "standard/MIT.txt"
+      ],
+      "reason": "The archive carries no licence file. The first text is the licence statement of the project at the tag of the release (objc2-0.6.4), which names the MIT license; the second is the body of that license."
+    },
+    "objc2-encode-4.1.0": {
+      "files": [
+        "crates/objc2-LICENSE.md",
+        "standard/MIT.txt"
+      ],
+      "reason": "The archive carries no licence file. The first text is the licence statement of the project at the tag of the release (objc2-encode-4.1.0), which names the MIT license; the second is the body of that license."
+    },
+    "objc2-foundation-0.3.2": {
+      "files": [
+        "crates/objc2-LICENSE.md",
+        "standard/MIT.txt"
+      ],
+      "reason": "The archive carries no licence file, and the release has no tag in its project. The first text is the licence statement of the project, taken at the tag objc2-0.6.4; it names this crate as one under the MIT license. The second is the body of that license."
+    },
+    "convert_case-0.4.0": {
+      "files": [
+        "crates/convert-case-LICENSE"
+      ],
+      "reason": "The archive carries no licence file, and the release has none in its project. The text is the LICENSE of release 0.10.0 of the same project, which names the author that the manifest of 0.4.0 names."
+    },
+    "dlopen2-0.8.2": {
+      "files": [
+        "crates/dlopen2-LICENSE"
+      ],
+      "reason": "The archive carries no licence file. The text is the LICENSE of the project's repository, last changed in 2022 (fetched on 2026-12-30)."
+    },
+    "dlopen2_derive-0.4.3": {
+      "files": [
+        "crates/dlopen2-LICENSE"
+      ],
+      "reason": "The archive carries no licence file. The text is the LICENSE of the project's repository, last changed in 2022 (fetched on 2026-12-30)."
+    },
+    "phf-0.10.1": {
+      "files": [
+        "crates/phf-LICENSE"
+      ],
+      "reason": "The archive carries no licence file. The text is the LICENSE of the project at the tag v0.10.1; it is the same file at v0.10.0."
+    },
+    "phf_codegen-0.10.0": {
+      "files": [
+        "crates/phf-LICENSE"
+      ],
+      "reason": "The archive carries no licence file. The text is the LICENSE of the project at the tag v0.10.1; it is the same file at v0.10.0."
+    },
+    "phf_generator-0.10.0": {
+      "files": [
+        "crates/phf-LICENSE"
+      ],
+      "reason": "The archive carries no licence file. The text is the LICENSE of the project at the tag v0.10.1; it is the same file at v0.10.0."
+    },
+    "phf_macros-0.10.0": {
+      "files": [
+        "crates/phf-LICENSE"
+      ],
+      "reason": "The archive carries no licence file. The text is the LICENSE of the project at the tag v0.10.1; it is the same file at v0.10.0."
+    },
+    "phf_shared-0.10.0": {
+      "files": [
+        "crates/phf-LICENSE"
+      ],
+      "reason": "The archive carries no licence file. The text is the LICENSE of the project at the tag v0.10.1; it is the same file at v0.10.0."
+    },
+    "phf-0.8.0": {
+      "files": [
+        "crates/phf-LICENSE"
+      ],
+      "reason": "The archive carries no licence file. The text is the LICENSE of the project at the tag v0.8.0."
+    },
+    "phf_codegen-0.8.0": {
+      "files": [
+        "crates/phf-LICENSE"
+      ],
+      "reason": "The archive carries no licence file. The text is the LICENSE of the project at the tag v0.8.0."
+    },
+    "phf_generator-0.8.0": {
+      "files": [
+        "crates/phf-LICENSE"
+      ],
+      "reason": "The archive carries no licence file. The text is the LICENSE of the project at the tag v0.8.0."
+    },
+    "phf_shared-0.8.0": {
+      "files": [
+        "crates/phf-LICENSE"
+      ],
+      "reason": "The archive carries no licence file. The text is the LICENSE of the project at the tag v0.8.0."
+    },
+    "selectors-0.24.0": {
+      "files": [
+        "crates/selectors-MPL-2.0.txt"
+      ],
+      "reason": "The archive carries no licence file. The text is the Mozilla Public License 2.0. Its Source Code Form: https://github.com/servo/servo"
+    },
+    "selectors-0.36.1": {
+      "files": [
+        "crates/selectors-MPL-2.0.txt"
+      ],
+      "reason": "The archive carries no licence file. The text is the Mozilla Public License 2.0. Its Source Code Form: https://github.com/servo/stylo"
+    },
+    "webview2-com-0.38.2": {
+      "files": [
+        "crates/webview2-com-LICENSE"
+      ],
+      "reason": "The archive carries no licence file. The text is the LICENSE of the project's repository (fetched on 2026-12-30)."
+    },
+    "webview2-com-macros-0.8.1": {
+      "files": [
+        "crates/webview2-com-LICENSE"
+      ],
+      "reason": "The archive carries no licence file. The text is the LICENSE of the project's repository (fetched on 2026-12-30)."
+    },
+    "webview2-com-sys-0.38.2": {
+      "files": [
+        "crates/webview2-com-LICENSE"
+      ],
+      "reason": "The archive carries no licence file. The text is the LICENSE of the project's repository (fetched on 2026-12-30)."
+    },
+    "alloc-stdlib-0.3.0": {
+      "files": [
+        "crates/alloc-stdlib-0.2.4-LICENSE"
+      ],
+      "reason": "The archive carries no licence file. The text is the LICENSE of the same project at release 0.2.4; the licence did not change in 0.3.0."
+    },
+    "selectors-0.41.0": {
+      "files": [
+        "crates/selectors-MPL-2.0.txt"
+      ],
+      "reason": "The archive carries no licence file. The text is the Mozilla Public License 2.0. Its Source Code Form: https://github.com/servo/stylo"
+    },
+    "webview2-com-0.39.1": {
+      "files": [
+        "crates/webview2-com-LICENSE"
+      ],
+      "reason": "The archive carries no licence file. The text is the LICENSE of the project's repository (fetched on 2026-12-30)."
+    },
+    "webview2-com-sys-0.39.1": {
+      "files": [
+        "crates/webview2-com-LICENSE"
+      ],
+      "reason": "The archive carries no licence file. The text is the LICENSE of the project's repository (fetched on 2026-12-30)."
+    }
+  }
+}

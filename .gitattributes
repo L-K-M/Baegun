@@ -1,0 +1,3 @@
+# Written by scripts/third-party-notices.mjs; their diffs are noise.
+src-tauri/THIRD-PARTY-NOTICES.txt linguist-generated=true
+src-tauri/RUST-STANDARD-LIBRARY-COPYRIGHT.html linguist-generated=true

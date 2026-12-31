@@ -35,6 +35,10 @@
     "homepage": "https://github.com/L-K-M/Baegun",
     "shortDescription": "Convert PDF and CBZ books to EPUB",
     "longDescription": "Baegun turns PDF files into EPUB books with chapters, images and tables.\nA PDF is read by Mistral's OCR service, which needs an API key.\nCBZ comics become fixed-layout EPUB files on this computer, without a key.",
+    "resources": [
+      "THIRD-PARTY-NOTICES.txt",
+      "RUST-STANDARD-LIBRARY-COPYRIGHT.html"
+    ],
     "linux": {
       "deb": {
         "files": {
