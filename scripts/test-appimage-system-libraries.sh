@@ -53,6 +53,7 @@ printf '%064d' 0 >"$work/original.AppImage"
 cp "$work/original.AppImage" "$work/already-excluded.AppImage"
 TEST_HAS_WAYLAND=0 "$SCRIPT" "$work/already-excluded.AppImage" >"$work/output"
 cmp -s "$work/original.AppImage" "$work/already-excluded.AppImage" || fail "changed an already-excluded AppImage"
+[[ -x $work/already-excluded.AppImage ]] || fail "left an already-excluded AppImage non-executable"
 [[ ! -e $TEST_REPACK_LOG ]] || fail "repacked an already-excluded AppImage"
 grep -q 'left unchanged' "$work/output" || fail "did not report the no-op"
 

@@ -21,6 +21,9 @@ die() { echo "error: $*" >&2; exit 1; }
 [ $# -eq 1 ] || { echo "usage: ${0##*/} FILE.AppImage" >&2; exit 2; }
 appimage="$(realpath "$1")"
 [ -f "$appimage" ] || die "$appimage does not exist"
+# Artifact downloads do not preserve the executable bit. The AppImage must
+# also be runnable when it already excludes every system library.
+chmod 755 "$appimage"
 command -v mksquashfs >/dev/null || die "install squashfs-tools"
 command -v unsquashfs >/dev/null || die "install squashfs-tools"
 command -v readelf >/dev/null || die "install binutils"
