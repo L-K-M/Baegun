@@ -3,6 +3,7 @@ use crate::models::{
     BookMetadata, ConvertConfig, MistralOcrResponse, RemoteCleanup, RemoteCleanupStatus,
 };
 use crate::remote;
+use crate::service::{self, RequestKind};
 use reqwest::blocking::{multipart, Client};
 use reqwest::StatusCode;
 use serde::Deserialize;
@@ -164,23 +165,34 @@ pub(crate) fn generate_book_metadata(
         .bearer_auth(api_key)
         .json(&request_payload)
         .send()
-        .map_err(|error| {
-            BaegunError::api(format!(
-                "Failed generating EPUB metadata with Mistral: {error}"
-            ))
-        })?;
+        .map_err(|error| BaegunError::api(service::network_error_message("metadata", &error)))?;
 
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().unwrap_or_default();
-        return Err(BaegunError::api(format!(
-            "Mistral metadata generation failed ({status}): {}",
-            decode_api_error_message(&body)
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let body = response
+        .text()
+        .map_err(|error| BaegunError::api(service::network_error_message("metadata", &error)))?;
+    if !status.is_success() {
+        return Err(BaegunError::api(service::explain_status_failure(
+            RequestKind::Metadata,
+            status,
+            &body,
         )));
     }
-
-    let completion = response.json::<ChatCompletionResponse>().map_err(|error| {
-        BaegunError::api(format!("Failed parsing Mistral metadata response: {error}"))
+    if service::looks_like_html(content_type.as_deref(), &body) {
+        return Err(BaegunError::api(format!(
+            "The online service returned an HTML page instead of metadata (HTTP {}). A proxy or temporary outage may have answered instead.",
+            status.as_u16()
+        )));
+    }
+    let completion = serde_json::from_str::<ChatCompletionResponse>(&body).map_err(|error| {
+        BaegunError::api(format!(
+            "The online service returned an unreadable metadata answer: {error}"
+        ))
     })?;
     let content = completion
         .choices
@@ -222,20 +234,26 @@ fn upload_pdf(
         .bearer_auth(api_key)
         .multipart(form)
         .send()
-        .map_err(|error| BaegunError::api(format!("Failed uploading PDF to Mistral: {error}")))?;
+        .map_err(|error| BaegunError::api(service::network_error_message("PDF upload", &error)))?;
 
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().unwrap_or_default();
-        return Err(BaegunError::api(format!(
-            "Mistral file upload failed ({status}): {}",
-            decode_api_error_message(&body)
+    let status = response.status();
+    let body = response.text().map_err(|error| {
+        BaegunError::api(service::network_error_message(
+            "PDF upload response",
+            &error,
+        ))
+    })?;
+    if !status.is_success() {
+        return Err(BaegunError::api(service::explain_status_failure(
+            RequestKind::Upload,
+            status,
+            &body,
         )));
     }
 
-    let upload = response.json::<UploadFileResponse>().map_err(|error| {
+    let upload = serde_json::from_str::<UploadFileResponse>(&body).map_err(|error| {
         BaegunError::api(format!(
-            "Failed parsing Mistral file upload response: {error}"
+            "The online service returned an unreadable PDF upload response: {error}"
         ))
     })?;
     if !remote::is_valid_remote_file_id(&upload.id) {
@@ -269,6 +287,7 @@ fn perform_ocr_with_retries(
     let mut attempt = 0_u32;
     let max_attempts = 4_u32;
     let mut sleep_duration = Duration::from_millis(800);
+    let mut cut_retried = false;
 
     loop {
         attempt += 1;
@@ -281,9 +300,38 @@ fn perform_ocr_with_retries(
 
         match response {
             Ok(resp) if resp.status().is_success() => {
-                let payload = resp.json::<MistralOcrResponse>().map_err(|error| {
+                let status = resp.status();
+                let content_type = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned);
+                let body = match resp.text() {
+                    Ok(body) => body,
+                    Err(_) => {
+                        if !cut_retried {
+                            cut_retried = true;
+                            thread::sleep(sleep_duration);
+                            sleep_duration = sleep_duration.saturating_mul(2);
+                            continue;
+                        }
+                        return Err(BaegunError::api(
+                            "The connection to the online service broke while receiving the OCR answer. A second request was made and it also broke off; the service may have charged for both requests. Check your connection and try again."
+                                .to_string(),
+                        ));
+                    }
+                };
+
+                if service::looks_like_html(content_type.as_deref(), &body) {
+                    return Err(BaegunError::ocr_schema(service::html_response_message(
+                        status,
+                    )));
+                }
+
+                let payload = serde_json::from_str::<MistralOcrResponse>(&body).map_err(|error| {
                     BaegunError::ocr_schema(format!(
-                        "Failed parsing Mistral OCR response payload: {error}"
+                        "The online service returned an OCR answer that could not be read (HTTP {}): {error}",
+                        status.as_u16()
                     ))
                 })?;
 
@@ -295,17 +343,32 @@ fn perform_ocr_with_retries(
             }
             Ok(resp) => {
                 let status = resp.status();
+                let retry_after = resp
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(service::parse_retry_after);
                 let body = resp.text().unwrap_or_default();
                 if is_retryable_status(status) && attempt < max_attempts {
-                    thread::sleep(sleep_duration);
+                    let delay = match retry_after {
+                        Some(header_delay) => sleep_duration.max(header_delay),
+                        None => sleep_duration,
+                    };
+                    thread::sleep(delay.min(service::MAX_RETRY_DELAY));
                     sleep_duration = sleep_duration.saturating_mul(2);
                     continue;
                 }
 
-                return Err(BaegunError::api(format!(
-                    "Mistral OCR failed ({status}): {}",
-                    decode_api_error_message(&body)
-                )));
+                let mut message = service::explain_status_failure(RequestKind::Ocr, status, &body);
+                if is_retryable_status(status) {
+                    message.push_str(&format!(" Gave up after {} attempts.", attempt));
+                }
+                if cut_retried {
+                    message.push_str(
+                        " A previous request also broke off while receiving the answer and may have been charged.",
+                    );
+                }
+                return Err(BaegunError::api(message));
             }
             Err(error) => {
                 if attempt < max_attempts {
@@ -314,9 +377,13 @@ fn perform_ocr_with_retries(
                     continue;
                 }
 
-                return Err(BaegunError::api(format!(
-                    "Mistral OCR request failed after retries: {error}"
-                )));
+                let mut message = service::network_error_message("OCR", &error);
+                if cut_retried {
+                    message.push_str(
+                        " A previous request also broke off while receiving the answer and may have been charged.",
+                    );
+                }
+                return Err(BaegunError::api(message));
             }
         }
     }
@@ -541,29 +608,6 @@ fn truncate_chars(value: &str, max_len: usize) -> String {
 
 fn is_retryable_status(status: StatusCode) -> bool {
     status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
-}
-
-fn decode_api_error_message(body: &str) -> String {
-    if let Ok(value) = serde_json::from_str::<Value>(body) {
-        if let Some(message) = value
-            .get("message")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-        {
-            return message.to_owned();
-        }
-
-        if let Some(message) = value
-            .get("error")
-            .and_then(|err| err.get("message"))
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-        {
-            return message.to_owned();
-        }
-    }
-
-    body.trim().to_owned()
 }
 
 #[cfg(test)]

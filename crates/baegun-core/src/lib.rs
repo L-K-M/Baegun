@@ -8,6 +8,7 @@ mod models;
 mod normalize;
 mod output;
 mod remote;
+mod service;
 mod validate;
 
 pub use cache::{
