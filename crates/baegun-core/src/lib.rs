@@ -315,6 +315,9 @@ where
         "Reading CBZ archive",
         Some(false),
     );
+
+    let (_, source_identity) =
+        output::open_source_distinct_from_destination(&cfg.input_pdf, &cfg.output_epub)?;
     emit_progress(
         &mut on_progress,
         ConvertStage::Normalize,
@@ -333,6 +336,8 @@ where
         "Packaging fixed-layout EPUB",
         Some(false),
     );
+
+    output::ensure_destination_is_distinct(&source_identity, &cfg.input_pdf, &cfg.output_epub)?;
     let validation = epub::package_and_publish(
         &rendered,
         &cfg.output_epub,
@@ -352,7 +357,13 @@ where
                 Ok(None)
             }
         },
-        || Ok(()),
+        || {
+            output::ensure_destination_is_distinct(
+                &source_identity,
+                &cfg.input_pdf,
+                &cfg.output_epub,
+            )
+        },
     )?;
     let summary = ConvertSummary {
         output_path: cfg.output_epub.clone(),
