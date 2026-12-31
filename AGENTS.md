@@ -189,6 +189,8 @@ The desktop app accepts PDF and CBZ books and should remain a thin orchestrator 
 
 Drag-and-drop is handled through Tauri window drag-drop events, while file/folder picking uses `@tauri-apps/plugin-dialog`.
 
+The content security policy of the packaged app is `app.security.csp` in `src-tauri/tauri.conf.json`: the page's own origin, the IPC channel, and nothing else to connect to. `app.security.devCsp` adds what the development server needs and is used only by `tauri dev`. `src-tauri/tests/security_policy.rs` reads both, so an allowance for development cannot return to the packaged app unnoticed.
+
 ## system7-ui Integration
 
 Frontend imports:
