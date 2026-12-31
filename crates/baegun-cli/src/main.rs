@@ -7,9 +7,13 @@ use baegun_core::{
 use clap::{ArgAction, Args, Parser, Subcommand};
 use std::collections::HashSet;
 use std::env;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
+
+const MAX_FILE_NAME_UNITS: usize = 255;
+const EPUB_SUFFIX: &str = ".epub";
 
 #[derive(Debug, Parser)]
 #[command(name = "baegun")]
@@ -195,7 +199,7 @@ fn run_convert(args: ConvertArgs) -> Result<(), BaegunError> {
     validate_epubcheck_timeout(&args.options)?;
     let output_epub = args
         .output
-        .unwrap_or_else(|| args.input.with_extension("epub"));
+        .unwrap_or_else(|| default_single_output_path(&args.input));
 
     let api_key = resolve_api_key(args.options.api_key.clone());
 
@@ -678,11 +682,35 @@ fn is_book_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+fn default_single_output_path(input: &Path) -> PathBuf {
+    let file_name = fit_file_stem_with_suffix(
+        input.file_stem().unwrap_or_else(|| OsStr::new("output")),
+        EPUB_SUFFIX,
+    );
+    match input
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        Some(parent) => parent.join(file_name),
+        None => PathBuf::from(file_name),
+    }
+}
+
 fn derive_batch_output_path(input_pdf: &Path, input_dir: &Path, output_dir: &Path) -> PathBuf {
     let relative_path = input_pdf.strip_prefix(input_dir).ok().unwrap_or(input_pdf);
-    let mut output_epub = output_dir.join(relative_path);
-    output_epub.set_extension("epub");
-    output_epub
+    let file_name = fit_file_stem_with_suffix(
+        input_pdf
+            .file_stem()
+            .unwrap_or_else(|| OsStr::new("output")),
+        EPUB_SUFFIX,
+    );
+    match relative_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        Some(parent) => output_dir.join(parent).join(file_name),
+        None => output_dir.join(file_name),
+    }
 }
 
 fn unique_batch_output_path(candidate: PathBuf, used: &mut HashSet<String>) -> PathBuf {
@@ -693,16 +721,91 @@ fn unique_batch_output_path(candidate: PathBuf, used: &mut HashSet<String>) -> P
     let parent = candidate.parent().unwrap_or_else(|| Path::new(""));
     let stem = candidate
         .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or("output");
+        .unwrap_or_else(|| OsStr::new("output"));
     let mut counter = 2_usize;
     loop {
-        let suffixed = parent.join(format!("{stem}-{counter}.epub"));
+        let suffix = format!("-{counter}{EPUB_SUFFIX}");
+        let suffixed = parent.join(fit_file_stem_with_suffix(stem, &suffix));
         if used.insert(case_insensitive_path_key(&suffixed)) {
             return suffixed;
         }
         counter += 1;
     }
+}
+
+fn fit_file_stem_with_suffix(stem: &OsStr, suffix: &str) -> OsString {
+    let suffix_units = suffix.len();
+    if os_str_units(stem).saturating_add(suffix_units) <= MAX_FILE_NAME_UNITS {
+        let mut name = stem.to_os_string();
+        name.push(suffix);
+        return name;
+    }
+
+    let budget = MAX_FILE_NAME_UNITS.saturating_sub(suffix_units).max(1);
+    let mut name = truncate_os_str(stem, budget);
+    name.push(suffix);
+    name
+}
+
+#[cfg(unix)]
+fn os_str_units(value: &OsStr) -> usize {
+    use std::os::unix::ffi::OsStrExt;
+    value.as_bytes().len()
+}
+
+#[cfg(unix)]
+fn truncate_os_str(value: &OsStr, max_units: usize) -> OsString {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let bytes = value.as_bytes();
+    if bytes.len() <= max_units {
+        return value.to_os_string();
+    }
+    let end = if let Some(text) = value.to_str() {
+        let mut end = max_units;
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        end
+    } else {
+        max_units
+    };
+    OsString::from_vec(bytes[..end].to_vec())
+}
+
+#[cfg(windows)]
+fn os_str_units(value: &OsStr) -> usize {
+    use std::os::windows::ffi::OsStrExt;
+    value.encode_wide().count()
+}
+
+#[cfg(windows)]
+fn truncate_os_str(value: &OsStr, max_units: usize) -> OsString {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let wide: Vec<u16> = value.encode_wide().collect();
+    if wide.len() <= max_units {
+        return value.to_os_string();
+    }
+    let mut end = max_units;
+    if end > 0 && (0xD800..=0xDBFF).contains(&wide[end - 1]) {
+        end -= 1;
+    }
+    OsString::from_wide(&wide[..end])
+}
+
+#[cfg(not(any(unix, windows)))]
+fn os_str_units(value: &OsStr) -> usize {
+    value.to_string_lossy().chars().count()
+}
+
+#[cfg(not(any(unix, windows)))]
+fn truncate_os_str(value: &OsStr, max_units: usize) -> OsString {
+    OsString::from(
+        value
+            .to_string_lossy()
+            .chars()
+            .take(max_units)
+            .collect::<String>(),
+    )
 }
 
 fn case_insensitive_path_key(path: &Path) -> String {
@@ -727,11 +830,12 @@ fn build_batch_failure_error(successes: usize, failures: &[(PathBuf, BaegunError
 #[cfg(test)]
 mod tests {
     use super::{
-        derive_batch_output_path, is_book_file, resolve_pages, unique_batch_output_path, Cli,
-        Commands,
+        default_single_output_path, derive_batch_output_path, is_book_file, os_str_units,
+        resolve_pages, unique_batch_output_path, Cli, Commands,
     };
     use clap::Parser;
     use std::collections::HashSet;
+    use std::fs;
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -867,5 +971,80 @@ mod tests {
         let second = unique_batch_output_path(cbz, &mut used);
         assert_eq!(first, PathBuf::from("output/Book.epub"));
         assert_eq!(second, PathBuf::from("output/book-2.epub"));
+    }
+
+    fn temp_workspace(name: &str) -> PathBuf {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock should be after epoch")
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("baegun-cli-{name}-{}-{stamp}", std::process::id()));
+        fs::create_dir_all(&root).expect("temp workspace should be created");
+        root
+    }
+
+    #[test]
+    fn long_input_names_still_create_writable_output_names() {
+        let root = temp_workspace("long-names");
+        let input_dir = root.join("input");
+        let output_dir = root.join("output");
+        fs::create_dir_all(&input_dir).expect("input dir should exist");
+        fs::create_dir_all(&output_dir).expect("output dir should exist");
+        let stem = "a".repeat(251);
+        let input = input_dir.join(format!("{stem}.cbz"));
+        let mut used = HashSet::new();
+
+        let first = unique_batch_output_path(
+            derive_batch_output_path(&input, &input_dir, &output_dir),
+            &mut used,
+        );
+        let first_name = first
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("output name should be UTF-8")
+            .to_string();
+        assert!(first_name.ends_with(".epub"));
+        assert!(os_str_units(first.file_name().expect("file name")) <= 255);
+        fs::write(&first, b"x").expect("long output name should be writable");
+
+        let second = unique_batch_output_path(
+            derive_batch_output_path(&input, &input_dir, &output_dir),
+            &mut used,
+        );
+        let second_name = second
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("collision output name should be UTF-8")
+            .to_string();
+        assert_ne!(first_name, second_name);
+        assert!(second_name.ends_with(".epub"));
+        assert!(os_str_units(second.file_name().expect("file name")) <= 255);
+        fs::write(&second, b"y").expect("collision output name should be writable");
+
+        let single = default_single_output_path(&input);
+        assert!(os_str_units(single.file_name().expect("file name")) <= 255);
+        assert!(single.to_str().is_some());
+        fs::write(&single, b"z").expect("single output name should be writable");
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn long_unicode_names_truncate_without_splitting_characters() {
+        let root = temp_workspace("unicode-long");
+        let input_dir = root.join("input");
+        let input = input_dir.join(format!("{}.pdf", "ü".repeat(251)));
+        let output = derive_batch_output_path(&input, &input_dir, &root.join("out"));
+        let name = output
+            .file_name()
+            .expect("output should have a file name")
+            .to_str()
+            .expect("truncated output name should stay valid UTF-8");
+        assert!(name.ends_with(".epub"));
+        assert!(!name.contains('\u{fffd}'));
+        assert!(os_str_units(output.file_name().expect("file name")) <= 255);
+
+        let _ = fs::remove_dir_all(root);
     }
 }

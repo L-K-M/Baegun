@@ -171,7 +171,7 @@ Notable options:
 - `--quiet`
 - `--verbose`
 
-`INPUT` accepts PDF or CBZ. Batch mode discovers both. CBZ requires no API key and does not use PDF OCR/cache options. `--comic` is PDF-only and is rejected for CBZ.
+`INPUT` accepts PDF or CBZ. Derived output names (single default and batch) are shortened if needed to keep the filename within 255 units including `.epub` and any `-N` collision suffix; explicit `-o` paths are used as given. Batch mode discovers both. CBZ requires no API key and does not use PDF OCR/cache options. `--comic` is PDF-only and is rejected for CBZ.
 
 Exit code mapping:
 
