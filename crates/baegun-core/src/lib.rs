@@ -5,6 +5,7 @@ mod epub;
 mod errors;
 mod language;
 mod line_layout;
+mod math;
 mod metadata;
 mod mistral;
 mod models;

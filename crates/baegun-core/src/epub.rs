@@ -155,8 +155,13 @@ fn build_content_opf(book: &RenderedBook) -> String {
     }
 
     for chapter in &book.chapters {
+        let properties = if chapter.xhtml.contains("<math") {
+            " properties=\"mathml\""
+        } else {
+            ""
+        };
         manifest.push_str(&format!(
-            "    <item id=\"{}\" href=\"text/{}\" media-type=\"application/xhtml+xml\"/>\n",
+            "    <item id=\"{}\" href=\"text/{}\" media-type=\"application/xhtml+xml\"{properties}/>\n",
             chapter.id, chapter.file_name
         ));
         spine.push_str(&format!("    <itemref idref=\"{}\"/>\n", chapter.id));
@@ -406,6 +411,24 @@ mod tests {
         );
         // Whole-second xsd:dateTime in UTC (ends with `Z`), e.g. 2024-01-02T03:04:05Z.
         assert!(opf.contains("T") && opf.contains("Z</meta>"));
+    }
+
+    #[test]
+    fn content_opf_declares_mathml_property_for_chapter_with_math() {
+        let mut book = sample_book();
+        book.chapters[0].xhtml =
+            "<p><math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mi>x</mi></math></p>"
+                .to_string();
+        let opf = build_content_opf(&book);
+        assert!(opf.contains(
+            "id=\"chapter-001\" href=\"text/chapter-001-one.xhtml\" media-type=\"application/xhtml+xml\" properties=\"mathml\""
+        ));
+    }
+
+    #[test]
+    fn content_opf_omits_mathml_property_without_math() {
+        let opf = build_content_opf(&sample_book());
+        assert!(!opf.contains("properties=\"mathml\""));
     }
 
     #[test]

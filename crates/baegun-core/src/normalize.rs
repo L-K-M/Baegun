@@ -1,6 +1,7 @@
 use crate::errors::{BaegunError, Result};
 use crate::language;
 use crate::line_layout::prepare_markdown;
+use crate::math::{escape_currency_dollars, render_math};
 use crate::models::{
     BookMetadata, ConvertConfig, ImageAsset, MistralOcrResponse, OcrPage, OcrTable,
     PageProgressionDirection, RenderedBook, RenderedChapter, TableFormat,
@@ -9,7 +10,7 @@ use crate::notes::FootnoteStore;
 use crate::page_text::join_pages;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
-use pulldown_cmark::{html, Options, Parser};
+use pulldown_cmark::{html, CowStr, Event, Options, Parser};
 use regex::{NoExpand, Regex};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -835,14 +836,20 @@ fn sanitize_heading_title(value: &str) -> String {
 }
 
 fn render_markdown_to_html(markdown: &str) -> String {
+    let markdown = escape_currency_dollars(markdown);
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_FOOTNOTES);
     options.insert(Options::ENABLE_TASKLISTS);
+    options.insert(Options::ENABLE_MATH);
 
-    let markdown = prepare_markdown(markdown);
-    let parser = Parser::new_ext(&markdown, options);
+    let markdown = prepare_markdown(&markdown);
+    let parser = Parser::new_ext(&markdown, options).map(|event| match event {
+        Event::InlineMath(tex) => Event::InlineHtml(CowStr::from(render_math(&tex, false))),
+        Event::DisplayMath(tex) => Event::InlineHtml(CowStr::from(render_math(&tex, true))),
+        other => other,
+    });
     let mut html_output = String::new();
     html::push_html(&mut html_output, parser);
 
@@ -1333,6 +1340,29 @@ mod tests {
         assert!(letter.contains("Beispielweg 3"));
         assert!(letter.contains("12. März 1987"));
         assert!(!letter.contains("<ol"));
+    }
+
+    #[test]
+        fn renders_scripts_and_formulas_without_raw_tex() {
+        let rendered = render_markdown_to_html(
+            "The area is 20 m$^{2}$ and $f_0 = \\frac{c}{2L}$ with $v < 60$.",
+        );
+        assert!(rendered.contains("m<sup>2</sup>"));
+        assert!(rendered.contains("<math "));
+        assert!(rendered.contains("<mfrac>"));
+        assert!(!rendered.contains("$"));
+        assert!(!rendered.contains("<mi>frac</mi>"));
+    }
+
+    #[test]
+    fn renders_currency_as_text_and_formulas_after_it_as_math() {
+        let rendered = render_markdown_to_html(
+            "Between $4,000 and $6,000 were spent. An area of 20 m$^{2}$ and H$_{2}$O.",
+        );
+        assert!(rendered.contains("Between $4,000 and $6,000 were spent."));
+        assert!(rendered.contains("20 m<sup>2</sup>"));
+        assert!(rendered.contains("H<sub>2</sub>O"));
+        assert!(!rendered.contains("<math"));
     }
 
     #[test]
