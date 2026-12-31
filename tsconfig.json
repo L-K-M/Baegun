@@ -1,6 +1,9 @@
 {
   "extends": "$app/tsconfig",
-  "include": ["src", "*"],
+  "include": [
+    "src",
+    "*"
+  ],
   "compilerOptions": {
     "allowJs": true,
     "checkJs": false,
@@ -11,5 +14,10 @@
     "sourceMap": true,
     "strict": true,
     "moduleResolution": "bundler"
-  }
+  },
+  "contentMappers": [
+    {
+      "package": "@sveltejs/ts-content-mapper"
+    }
+  ]
 }
