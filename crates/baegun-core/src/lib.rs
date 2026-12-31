@@ -302,6 +302,10 @@ where
                 cache_hit: false,
                 warnings: rendered.warnings,
                 validation,
+                title: rendered.title.clone(),
+                author: rendered.author.clone(),
+                language: rendered.language.clone(),
+                publisher: rendered.publisher.clone(),
             };
             emit_progress(
                 &mut on_progress,
@@ -476,6 +480,10 @@ where
         cache_hit,
         warnings,
         validation,
+        title: rendered.title.clone(),
+        author: rendered.author.clone(),
+        language: rendered.language.clone(),
+        publisher: rendered.publisher.clone(),
     };
 
     emit_progress(
@@ -576,6 +584,10 @@ where
         cache_hit: false,
         warnings,
         validation,
+        title: rendered.title.clone(),
+        author: rendered.author.clone(),
+        language: rendered.language.clone(),
+        publisher: rendered.publisher.clone(),
     };
     emit_progress(
         &mut on_progress,

@@ -1,6 +1,6 @@
 use baegun_core::{
     convert_to_epub_with_progress_and_cancel, estimate_ocr_cost_usd, estimate_pdf_page_count,
-    CancelToken, ConvertConfig, ConvertProgress, ConvertStage, TableFormat,
+    CancelToken, ConvertConfig, ConvertProgress, ConvertStage, ErrorKind, TableFormat,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -40,6 +40,7 @@ pub struct ConvertRequest {
     pub fail_on_warn: Option<bool>,
     pub quiet: Option<bool>,
     pub verbose: Option<bool>,
+    pub cache_only: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -52,6 +53,10 @@ pub struct ConvertResponse {
     pub warnings: Vec<String>,
     pub validation_warnings: usize,
     pub validation_errors: usize,
+    pub title: String,
+    pub author: Option<String>,
+    pub language: String,
+    pub publisher: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -90,7 +95,12 @@ pub async fn convert_book(
         request.output_path.as_deref().map(Path::new),
     )?;
 
-    let api_key = resolve_api_key(&app, request.api_key.clone());
+    let cache_only = request.cache_only.unwrap_or(false);
+    let api_key = if cache_only {
+        None
+    } else {
+        resolve_api_key(&app, request.api_key.clone())
+    };
 
     let cache_dir = app
         .path()
@@ -167,7 +177,18 @@ pub async fn convert_book(
     }
     let summary = join_result
         .map_err(|error| format!("Conversion task failed to join: {error}"))?
-        .map_err(|error| error.message)?;
+        .map_err(|error| {
+            if cache_only
+                && error.kind == ErrorKind::BadArgs
+                && error.message.contains("Missing API key")
+            {
+                String::from(
+                    "The cached OCR for this book is no longer available. Convert it again with an API key.",
+                )
+            } else {
+                error.message
+            }
+        })?;
 
     let (validation_warnings, validation_errors) = summary
         .validation
@@ -184,6 +205,10 @@ pub async fn convert_book(
         warnings: summary.warnings,
         validation_warnings,
         validation_errors,
+        title: summary.title,
+        author: summary.author,
+        language: summary.language,
+        publisher: summary.publisher,
     })
 }
 
@@ -485,7 +510,11 @@ fn build_convert_config(
         include_images: request.include_images.unwrap_or(true) || comic_mode,
         comic_mode,
         cache_dir,
-        no_cache: request.no_cache.unwrap_or(false),
+        no_cache: if request.cache_only.unwrap_or(false) {
+            false
+        } else {
+            request.no_cache.unwrap_or(false)
+        },
         validate: request.validate.unwrap_or(false),
         epubcheck_bin,
         epubcheck_timeout_secs: baegun_core::DEFAULT_EPUBCHECK_TIMEOUT_SECS,

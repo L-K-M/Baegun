@@ -257,6 +257,10 @@ pub struct ConvertSummary {
     pub cache_hit: bool,
     pub warnings: Vec<String>,
     pub validation: Option<ValidationResult>,
+    pub title: String,
+    pub author: Option<String>,
+    pub language: String,
+    pub publisher: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
