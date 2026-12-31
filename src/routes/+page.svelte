@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { open } from '@tauri-apps/plugin-dialog';
   import { openPath, openUrl } from '@tauri-apps/plugin-opener';
   import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -49,6 +49,21 @@
     includeImages: boolean;
     comicMode: boolean;
     validate: boolean;
+    cacheOcr: boolean;
+  };
+
+  type SettingsDraft = {
+    includeImages: boolean;
+    comicMode: boolean;
+    validate: boolean;
+    cacheOcr: boolean;
+  };
+
+  const EMPTY_SETTINGS_DRAFT: SettingsDraft = {
+    includeImages: true,
+    comicMode: false,
+    validate: false,
+    cacheOcr: true
   };
 
   type LegacyPersistedSettings = Partial<PersistedSettings> & {
@@ -72,6 +87,8 @@
   let includeImages = true;
   let comicMode = false;
   let validate = false;
+  let cacheOcr = true;
+  let settingsDraft: SettingsDraft = { ...EMPTY_SETTINGS_DRAFT };
 
   let converting = false;
   let systemColors: SystemColors | null = null;
@@ -125,7 +142,8 @@
       outputDir,
       includeImages,
       comicMode,
-      validate
+      validate,
+      cacheOcr
     });
   }
 
@@ -148,7 +166,12 @@
   }
 
   function loadPersistedSettings(): string | null {
-    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    let raw: string | null = null;
+    try {
+      raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    } catch {
+      return null;
+    }
     if (!raw) {
       return null;
     }
@@ -172,11 +195,19 @@
         validate = parsed.validate;
       }
 
+      if (typeof parsed.cacheOcr === 'boolean') {
+        cacheOcr = parsed.cacheOcr;
+      }
+
       if (typeof parsed.apiKey === 'string' && parsed.apiKey.trim().length > 0) {
         return parsed.apiKey.trim();
       }
     } catch {
-      localStorage.removeItem(SETTINGS_STORAGE_KEY);
+      try {
+        localStorage.removeItem(SETTINGS_STORAGE_KEY);
+      } catch {
+        // Storage is unavailable; keep the defaults for this session.
+      }
     }
     return null;
   }
@@ -206,7 +237,11 @@
   }
 
   function persistSettings(settings: PersistedSettings) {
-    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+    try {
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+    } catch {
+      // Keep changes for this session when storage is unavailable or full.
+    }
   }
 
   onMount(() => {
@@ -295,9 +330,12 @@
     return Array.isArray(selected) ? selected : [selected];
   }
 
-  function openSettingsDialog() {
+  async function openSettingsDialog() {
+    settingsDraft = { includeImages, comicMode, validate, cacheOcr };
     showSettingsDialog = true;
     void refreshApiKeyStatus();
+    await tick();
+    document.querySelector('.s7-fixed-dialog[role="dialog"]')?.setAttribute('aria-label', 'Settings');
   }
 
   async function saveApiKey() {
@@ -334,6 +372,14 @@
     } finally {
       apiKeyBusy = false;
     }
+  }
+
+  function saveSettingsDialog() {
+    includeImages = settingsDraft.includeImages;
+    comicMode = settingsDraft.comicMode;
+    validate = settingsDraft.validate;
+    cacheOcr = settingsDraft.cacheOcr;
+    showSettingsDialog = false;
   }
 
   function closeSettingsDialog() {
@@ -443,10 +489,11 @@
   }
 
   function handleComicModeChange(checked: boolean) {
-    comicMode = checked;
-    if (checked) {
-      includeImages = true;
-    }
+    settingsDraft = {
+      ...settingsDraft,
+      comicMode: checked,
+      includeImages: checked ? true : settingsDraft.includeImages
+    };
   }
 
   function requestCancelConversion() {
@@ -521,6 +568,7 @@
         language: 'en',
         include_images: isPdf(job.path) ? includeImages || comicMode : true,
         comic_mode: isPdf(job.path) && comicMode,
+        no_cache: !cacheOcr,
         validate,
         quiet: true,
         verbose: false
@@ -809,6 +857,10 @@
         </label>
         <div class="settings-dialog-meta">
           <p class="settings-dialog-hint">
+            PDF pages are sent to Mistral for OCR and charged to your Mistral account. Uploaded files are deleted
+            after OCR. CBZ books stay on this computer.
+          </p>
+          <p class="settings-dialog-hint">
             {#if apiKeyStatus.stored}
               A key is saved on this computer in a private file and is not shown in the window.
             {:else if apiKeyStatus.environment}
@@ -834,16 +886,32 @@
         </div>
         <div class="settings-dialog-toggle-row">
           <Checkbox
-            checked={includeImages}
-            disabled={comicMode}
+            checked={settingsDraft.includeImages}
+            disabled={settingsDraft.comicMode}
             label="Include images"
-            onchange={(checked: boolean) => (includeImages = checked)}
+            onchange={(checked: boolean) => (settingsDraft = { ...settingsDraft, includeImages: checked })}
           />
-          <Checkbox checked={comicMode} label="PDF comic mode" onchange={handleComicModeChange} />
-          <Checkbox checked={validate} label="Run epubcheck" onchange={(checked: boolean) => (validate = checked)} />
+          <Checkbox checked={settingsDraft.comicMode} label="PDF comic mode" onchange={handleComicModeChange} />
+          <Checkbox
+            checked={settingsDraft.validate}
+            label="Run epubcheck"
+            onchange={(checked: boolean) => (settingsDraft = { ...settingsDraft, validate: checked })}
+          />
+        </div>
+        <div class="settings-cache-row">
+          <Checkbox
+            checked={settingsDraft.cacheOcr}
+            label="Cache OCR results on this computer"
+            onchange={(checked: boolean) => (settingsDraft = { ...settingsDraft, cacheOcr: checked })}
+          />
+          <p class="settings-dialog-hint">
+            A cached OCR result avoids another upload and charge when the same PDF is converted again. Turn this off
+            for sensitive documents.
+          </p>
         </div>
         <div class="settings-dialog-actions">
-          <Button variant="primary" onclick={closeSettingsDialog}>Done</Button>
+          <Button onclick={closeSettingsDialog}>Cancel</Button>
+          <Button variant="primary" onclick={saveSettingsDialog}>Save</Button>
         </div>
       </div>
     </ModalDialog>
@@ -1154,9 +1222,16 @@
     align-items: center;
   }
 
+  .settings-cache-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
   .settings-dialog-actions {
     display: flex;
     justify-content: flex-end;
+    gap: 8px;
   }
 
   @media (max-width: 900px) {
