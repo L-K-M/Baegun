@@ -59,6 +59,7 @@ pub fn normalize_to_rendered_book(
     notes.tokenize_references(&mut page_markdown);
 
     let full_markdown = normalize_scene_breaks(join_pages(&pages, &mut page_markdown));
+    let full_markdown = apply_image_descriptions(full_markdown);
     let chapter_drafts = split_into_chapters(&full_markdown);
 
     if chapter_drafts.is_empty() {
@@ -599,6 +600,120 @@ fn is_remote_image_target(target: &str) -> bool {
         || lowered.starts_with("https://")
         || lowered.starts_with("//")
         || lowered.starts_with("data:")
+}
+
+fn apply_image_descriptions(markdown: String) -> String {
+    let captions = collect_image_captions(&markdown);
+    let Ok(image_re) = Regex::new(r"!\[([^\]]*)\]\(([^)]+)\)") else {
+        return markdown;
+    };
+    image_re
+        .replace_all(&markdown, |captures: &regex::Captures<'_>| {
+            let existing_alt = captures.get(1).map(|value| value.as_str()).unwrap_or("");
+            let target = captures.get(2).map(|value| value.as_str()).unwrap_or("");
+            let caption = captions.get(target.trim());
+            let alt = if let Some(caption) = caption {
+                caption.clone()
+            } else if is_placeholder_image_alt(existing_alt, target) {
+                String::new()
+            } else {
+                existing_alt.to_owned()
+            };
+            format!("![{alt}]({target})")
+        })
+        .to_string()
+}
+
+fn collect_image_captions(markdown: &str) -> HashMap<String, String> {
+    let Ok(image_line_re) = Regex::new(r"^\s*!\[[^\]]*\]\(([^)]+)\)\s*$") else {
+        return HashMap::new();
+    };
+    let Ok(caption_label_re) = Regex::new(
+        r"(?i)^(figure\.?|fig\.?|plate|illustration|diagram|chart|map|photo(?:graph)?|abbildung|abb\.?|bild|tafel|figura|figur|afbeelding|figuur)(?:(?:\s+((?-i:[IVXLCDM]+)|[A-Za-z]?\d+(?:[.\-]\d+)*(?:[A-Za-z]+)?)\b)|[:.])",
+    ) else {
+        return HashMap::new();
+    };
+
+    let lines = markdown.lines().collect::<Vec<_>>();
+    let mut captions = HashMap::new();
+    let mut index = 0_usize;
+    while index < lines.len() {
+        let Some(captures) = image_line_re.captures(lines[index]) else {
+            index += 1;
+            continue;
+        };
+        let Some(target) = captures
+            .get(1)
+            .map(|value| value.as_str().trim().to_owned())
+        else {
+            index += 1;
+            continue;
+        };
+        let mut cursor = index + 1;
+        while cursor < lines.len() && lines[cursor].trim().is_empty() {
+            cursor += 1;
+        }
+        if cursor >= lines.len() {
+            break;
+        }
+        let caption_start = lines[cursor].trim();
+        let Some(label_captures) = caption_label_re.captures(caption_start) else {
+            index += 1;
+            continue;
+        };
+        let label = caption_label_text(&label_captures);
+        while cursor < lines.len() && !lines[cursor].trim().is_empty() {
+            cursor += 1;
+        }
+        let cleaned = clean_markdown_alt_text(&label);
+        if !cleaned.is_empty() {
+            captions.insert(target, cleaned);
+        }
+        index = cursor;
+    }
+    captions
+}
+
+fn caption_label_text(captures: &regex::Captures<'_>) -> String {
+    let mut label = captures
+        .get(1)
+        .map(|value| value.as_str().trim().to_owned())
+        .unwrap_or_default();
+    if let Some(number) = captures.get(2) {
+        let number = number.as_str().trim().trim_end_matches(['.', '-']);
+        if !number.is_empty() {
+            label.push(' ');
+            label.push_str(number);
+        }
+    }
+    label
+}
+
+fn clean_markdown_alt_text(text: &str) -> String {
+    text.replace(['[', ']'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(300)
+        .collect()
+}
+
+fn is_placeholder_image_alt(alt: &str, target: &str) -> bool {
+    let alt = alt.trim();
+    if alt.is_empty() {
+        return true;
+    }
+    let target_name = target.rsplit('/').next().unwrap_or(target).trim();
+    if alt.eq_ignore_ascii_case(target_name) {
+        return true;
+    }
+    let lowered = alt.to_ascii_lowercase();
+    [
+        ".jpeg", ".jpg", ".png", ".gif", ".webp", ".bmp", ".svg", ".tif", ".tiff",
+    ]
+    .iter()
+    .any(|extension| lowered.ends_with(extension))
 }
 
 fn strip_markdown_images(markdown: String) -> String {
@@ -1345,9 +1460,9 @@ fn xml_escape(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_ocr_image_base64, extract_images, make_xhtml_compatible, normalize_scene_breaks,
-        render_markdown_to_html, replace_image_placeholders, replace_table_placeholders,
-        replace_table_reference, resolve_comic_page_image_path,
+        apply_image_descriptions, decode_ocr_image_base64, extract_images, make_xhtml_compatible,
+        normalize_scene_breaks, render_markdown_to_html, replace_image_placeholders,
+        replace_table_placeholders, replace_table_reference, resolve_comic_page_image_path,
         split_into_chapters,
     };
     use crate::models::{OcrImage, OcrPage, OcrTable, TableFormat};
@@ -1534,6 +1649,94 @@ mod tests {
             normalize_scene_breaks("Before\n\n*\n\nAfter".to_string()),
             "Before\n\n*\n\nAfter"
         );
+    }
+
+    #[test]
+    fn image_captions_become_label_alt_text_and_uncaptioned_filenames_become_empty() {
+        let markdown = concat!(
+            "![img-0.jpeg](../images/img-0.jpeg)\n\n",
+            "Figure 1: Vibration of three fences over one day.\n\n",
+            "![img-1.jpeg](../images/img-1.jpeg)\n\n",
+            "A verse line without a caption.\n\n",
+            "![img-2.jpeg](../images/img-2.jpeg)\n\n",
+            "Abbildung 2 Die Brücke über den Fluss."
+        );
+        let described = apply_image_descriptions(markdown.to_string());
+        assert!(described.contains("![Figure 1](../images/img-0.jpeg)"));
+        assert!(described.contains("![](../images/img-1.jpeg)"));
+        assert!(described.contains("![Abbildung 2](../images/img-2.jpeg)"));
+        assert!(!described.contains("![img-0.jpeg]"));
+        assert!(!described.contains("![Figure 1:"));
+    }
+
+    #[test]
+    fn ordinary_sentences_after_pictures_are_not_captions() {
+        let markdown = concat!(
+            "![img-0.jpeg](../images/img-0.jpeg)\n\n",
+            "Mapping the town took two years.\n\n",
+            "![img-1.jpeg](../images/img-1.jpeg)\n\n",
+            "Figures are given in the appendix.\n\n",
+            "![img-2.jpeg](../images/img-2.jpeg)\n\n",
+            "Figure shows the result."
+        );
+        let described = apply_image_descriptions(markdown.to_string());
+        assert!(described.contains("![](../images/img-0.jpeg)"));
+        assert!(described.contains("![](../images/img-1.jpeg)"));
+        assert!(described.contains("![](../images/img-2.jpeg)"));
+        assert!(!described.contains("![Map"));
+        assert!(!described.contains("![Figure"));
+    }
+
+    #[test]
+    fn caption_labels_accept_numbers_and_punctuation() {
+        let markdown = concat!(
+            "![img-0.jpeg](../images/img-0.jpeg)\n\n",
+            "Map: The county in 1850.\n\n",
+            "![img-1.jpeg](../images/img-1.jpeg)\n\n",
+            "Abb. 3: Die Brücke am Fluss.\n\n",
+            "![img-2.jpeg](../images/img-2.jpeg)\n\n",
+            "Tafel IV. Der alte Turm.\n\n",
+            "![img-3.jpeg](../images/img-3.jpeg)\n\n",
+            "Figure 3.4: A detail.\n\n",
+            "![img-4.jpeg](../images/img-4.jpeg)\n\n",
+            "Figure 2a — Another detail.\n\n",
+            "![img-5.jpeg](../images/img-5.jpeg)\n\n",
+            "Plate A1: Final plate.\n\n",
+            "![img-6.jpeg](../images/img-6.jpeg)\n\n",
+            "Figure 12: Twelve.\n\n",
+            "![img-7.jpeg](../images/img-7.jpeg)\n\n",
+            "Map. Another county map."
+        );
+        let described = apply_image_descriptions(markdown.to_string());
+        assert!(described.contains("![Map](../images/img-0.jpeg)"));
+        assert!(described.contains("![Abb. 3](../images/img-1.jpeg)"));
+        assert!(described.contains("![Tafel IV](../images/img-2.jpeg)"));
+        assert!(described.contains("![Figure 3.4](../images/img-3.jpeg)"));
+        assert!(described.contains("![Figure 2a](../images/img-4.jpeg)"));
+        assert!(described.contains("![Plate A1](../images/img-5.jpeg)"));
+        assert!(described.contains("![Figure 12](../images/img-6.jpeg)"));
+        assert!(described.contains("![Map](../images/img-7.jpeg)"));
+    }
+
+    #[test]
+    fn descriptive_alt_text_is_not_replaced_when_no_caption_exists() {
+        let markdown = "![A map of the town](../images/map.jpeg)";
+        let described = apply_image_descriptions(markdown.to_string());
+        assert_eq!(described, markdown);
+
+        let rendered = render_markdown_to_html(&described);
+        assert!(rendered.contains("alt=\"A map of the town\""));
+    }
+
+    #[test]
+    fn captioned_image_alt_is_rendered_in_html() {
+        let markdown = concat!(
+            "![img-0.jpeg](../images/img-0.jpeg)\n\n",
+            "Figure 2: Error over speed."
+        );
+        let described = apply_image_descriptions(markdown.to_string());
+        let rendered = render_markdown_to_html(&described);
+        assert!(rendered.contains("alt=\"Figure 2\""));
     }
 
     #[test]
