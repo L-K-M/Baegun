@@ -263,7 +263,7 @@ For CBZ, use generated image/page names, store image ZIP entries without recompr
 
 - Open with `ZipArchive` and never extract.
 - Limit archives to 10,000 entries and 2,000 pages. Enforce 100 MiB per actually expanded entry, 2 GiB cumulative actual expanded bytes, and 1000:1 observed expansion ratio during bounded reads, in addition to metadata preflight checks.
-- Reject encrypted entries, symlinks/non-regular entries, absolute paths, traversal paths, malformed JPEG/PNG pages, and unsupported content presented with a supported image extension.
+- Reject encrypted entries, symlinks/non-regular entries, absolute paths, traversal paths, and structural limit violations. Skip unreadable, CRC-damaged, compressed-data-damaged or unsupported image pages with warnings (fail only when no readable pages remain), and explain that RAR/7z archives are not ZIP-based CBZ files.
 - Ignore directories, `__MACOSX`, `.DS_Store`, `Thumbs.db`, and `._` resource forks.
 - Fully read accepted regular entries through EOF so ZIP CRC validation completes; rejected over-limit entries may stop at the detection byte.
 - Sniff JPEG/PNG/GIF/WebP/BMP bytes rather than trusting archive extensions, then fully decode with 100,000-pixel per-axis, 100-million-pixel total, and 512-MiB decoded-allocation limits; transcode non-PNG/JPEG pages to PNG or JPEG, apply JPEG EXIF orientation, and convert CMYK JPEG to RGB; report converted or skipped pages as warnings; use generated EPUB asset names only.
