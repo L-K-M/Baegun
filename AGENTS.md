@@ -26,13 +26,14 @@ No Python runtime or Tk GUI remains in the main architecture.
 - EPUB output is staged in a securely created temporary file in the destination directory, optionally validated there, and atomically replaces the destination only after success on supported Unix and Windows platforms.
 - Metadata and XHTML text passed through escaping is filtered of XML 1.0-invalid code points, whatever its source.
 - Packaging, validation, and atomic-publication errors preserve an existing destination and clean up the temporary output.
-- In the desktop app, API key entry and conversion toggles (`Include images`, `PDF comic mode`, `Run epubcheck`, `Cache OCR results on this computer`) live in `Settings...`; a key is required only when pending PDFs exist. The key is stored in a private app-config file through narrow Rust commands (`api_key_status`, `store_api_key`, `clear_api_key`), never returned to or persisted by WebView storage; legacy `localStorage` keys are migrated once. `MISTRAL_API_KEY` remains a fallback. Settings edit a draft that is saved on Save and discarded on Cancel, Escape, or backdrop click; disabling OCR caching passes `no_cache`.
+- In the desktop app, API key entry, book language (`Auto-detect` or an explicit language), and conversion toggles (`Include images`, `PDF comic mode`, `Run epubcheck`, `Cache OCR results on this computer`) live in `Settings...`; a key is required only when pending PDFs exist. The key is stored in a private app-config file through narrow Rust commands (`api_key_status`, `store_api_key`, `clear_api_key`), never returned to or persisted by WebView storage; legacy `localStorage` keys are migrated once. `MISTRAL_API_KEY` remains a fallback. Settings edit a draft that is saved on Save and discarded on Cancel, Escape, or backdrop click; disabling OCR caching passes `no_cache`.
 - The desktop app Settings dialog includes a shortcut link to the Mistral API key page.
 - After at least one successful conversion, the desktop app can open the selected target output folder.
 - During desktop conversions, backend stage progress events are emitted and shown in the progress modal. PDF uses input, OCR, normalize, package, optional validate, and complete; CBZ omits OCR/cache work.
 - The desktop queue supports per-file removal, and the progress modal includes a cancel button that stops after the current in-flight file.
 - EPUB output marks the first extracted image from the first PDF page as the cover image.
 - EPUB metadata is resolved from explicit config, cover/title-page OCR text, PDF metadata, and best-effort Mistral LLM generation from OCR content when needed.
+- Use `oxilangtag` for BCP-47 parsing after mapping language names and replacing underscores. Reject malformed configured tags before conversion. Ignore malformed detected values and fall back to `en` if detection fails. A valid explicit language always wins. Generated XHTML carries both `xml:lang` and `lang`.
 - CBZ metadata is parsed locally from one bounded root `ComicInfo.xml`; explicit config wins. Deleted page records are filtered, and only `Manga=YesAndRightToLeft` enables RTL.
 - Desktop validation resolves `epubcheck` from `PATH`, bundled resources, common Homebrew/MacPorts locations, or `EPUBCHECK_BIN`; requests cannot supply an executable path.
 - Desktop conversion requests cannot choose cache/debug directories or keep uploaded files; cache stays in the app cache directory, a request can pass `no_cache: true` to skip reading/writing it, no debug files are written, and uploads are always deleted.
@@ -148,6 +149,8 @@ Notable options:
 - `--recursive` (batch)
 - `--api-key` (fallback `MISTRAL_API_KEY`)
 - `--model` (default `mistral-ocr-latest`)
+- `--language` (optional BCP-47 tag; empty means detect from the book, falling back to `en`; an explicit tag such as `en` always wins)
+- `--title`, `--author`, `--publisher` (explicit metadata overrides)
 - `--table-format html|markdown`
 - `--extract-header true|false`
 - `--extract-footer true|false`

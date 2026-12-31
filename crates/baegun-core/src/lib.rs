@@ -2,6 +2,7 @@ mod cache;
 mod cbz;
 mod epub;
 mod errors;
+mod language;
 mod metadata;
 mod mistral;
 mod models;
@@ -130,6 +131,7 @@ fn convert_pdf_impl<F>(cfg: &ConvertConfig, mut on_progress: F) -> Result<Conver
 where
     F: FnMut(&ConvertProgress),
 {
+    language::validate_configured(&cfg.language)?;
     let total_steps = if cfg.validate { 6 } else { 5 };
 
     emit_progress(
@@ -325,6 +327,7 @@ fn convert_cbz_impl<F>(cfg: &ConvertConfig, mut on_progress: F) -> Result<Conver
 where
     F: FnMut(&ConvertProgress),
 {
+    language::validate_configured(&cfg.language)?;
     let total_steps = if cfg.validate { 5 } else { 4 };
     emit_progress(
         &mut on_progress,

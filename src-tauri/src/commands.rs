@@ -233,7 +233,7 @@ fn build_convert_config(
             .unwrap_or_else(|| String::from("mistral-ocr-latest")),
         title: request.title,
         author: request.author,
-        language: request.language.unwrap_or_else(|| String::from("en")),
+        language: request.language.unwrap_or_default(),
         publisher: request.publisher,
         table_format,
         extract_header: request.extract_header.unwrap_or(true),

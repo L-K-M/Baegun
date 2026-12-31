@@ -9,6 +9,7 @@
     Checkbox,
     DataTable,
     DownloadIcon,
+    Dropdown,
     ErrorBanner,
     ModalDialog,
     Notification,
@@ -50,6 +51,7 @@
     comicMode: boolean;
     validate: boolean;
     cacheOcr: boolean;
+    language: string;
   };
 
   type SettingsDraft = {
@@ -57,18 +59,39 @@
     comicMode: boolean;
     validate: boolean;
     cacheOcr: boolean;
+    language: string;
   };
 
   const EMPTY_SETTINGS_DRAFT: SettingsDraft = {
     includeImages: true,
     comicMode: false,
     validate: false,
-    cacheOcr: true
+    cacheOcr: true,
+    language: ''
   };
 
   type LegacyPersistedSettings = Partial<PersistedSettings> & {
     apiKey?: unknown;
   };
+
+  const LANGUAGE_OPTIONS = [
+    { value: '', label: 'Auto-detect' },
+    { value: 'en', label: 'English' },
+    { value: 'de', label: 'Deutsch' },
+    { value: 'fr', label: 'Français' },
+    { value: 'es', label: 'Español' },
+    { value: 'it', label: 'Italiano' },
+    { value: 'pt', label: 'Português' },
+    { value: 'nl', label: 'Nederlands' },
+    { value: 'sv', label: 'Svenska' },
+    { value: 'pl', label: 'Polski' },
+    { value: 'ja', label: '日本語' },
+    { value: 'zh', label: '中文' },
+    { value: 'ko', label: '한국어' },
+    { value: 'ar', label: 'العربية' },
+    { value: 'ru', label: 'Русский' },
+    { value: 'tr', label: 'Türkçe' }
+  ];
 
   const STAGE_LABELS: Record<ConvertProgressEvent['stage'], string> = {
     reading_input: 'Input',
@@ -88,6 +111,7 @@
   let comicMode = false;
   let validate = false;
   let cacheOcr = true;
+  let language = '';
   let settingsDraft: SettingsDraft = { ...EMPTY_SETTINGS_DRAFT };
 
   let converting = false;
@@ -143,7 +167,8 @@
       includeImages,
       comicMode,
       validate,
-      cacheOcr
+      cacheOcr,
+      language
     });
   }
 
@@ -197,6 +222,13 @@
 
       if (typeof parsed.cacheOcr === 'boolean') {
         cacheOcr = parsed.cacheOcr;
+      }
+
+      if (
+        typeof parsed.language === 'string' &&
+        LANGUAGE_OPTIONS.some((option) => option.value === parsed.language)
+      ) {
+        language = parsed.language;
       }
 
       if (typeof parsed.apiKey === 'string' && parsed.apiKey.trim().length > 0) {
@@ -331,7 +363,7 @@
   }
 
   async function openSettingsDialog() {
-    settingsDraft = { includeImages, comicMode, validate, cacheOcr };
+    settingsDraft = { includeImages, comicMode, validate, cacheOcr, language };
     showSettingsDialog = true;
     void refreshApiKeyStatus();
     await tick();
@@ -379,6 +411,7 @@
     comicMode = settingsDraft.comicMode;
     validate = settingsDraft.validate;
     cacheOcr = settingsDraft.cacheOcr;
+    language = settingsDraft.language;
     showSettingsDialog = false;
   }
 
@@ -565,7 +598,7 @@
       const request: ConvertRequest = {
         input_path: job.path,
         output_path: outputPath,
-        language: 'en',
+        language: language || undefined,
         include_images: isPdf(job.path) ? includeImages || comicMode : true,
         comic_mode: isPdf(job.path) && comicMode,
         no_cache: !cacheOcr,
@@ -884,6 +917,14 @@
             Open Mistral API keys ->
           </button>
         </div>
+        <label class="language-field" for="settings-language">
+          Book language
+          <Dropdown id="settings-language" options={LANGUAGE_OPTIONS} bind:value={settingsDraft.language} />
+        </label>
+        <p class="settings-dialog-hint">
+          Auto-detect uses the language found in the book and falls back to English. Choose a language to
+          override it.
+        </p>
         <div class="settings-dialog-toggle-row">
           <Checkbox
             checked={settingsDraft.includeImages}
@@ -1226,6 +1267,10 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
+  }
+
+  .language-field :global(.sys7-dropdown) {
+    width: 100%;
   }
 
   .settings-dialog-actions {

@@ -86,6 +86,10 @@ Common options:
 | `--recursive` | Scan nested folders (`convert-batch` only). |
 | `--api-key TEXT` | Mistral API key for PDF OCR. Falls back to `MISTRAL_API_KEY`; not needed for CBZ. |
 | `--model TEXT` | PDF-only Mistral OCR model name. Default: `mistral-ocr-latest`. |
+| `--language LANG` | Book language as a BCP-47 tag such as `en`, `de-1901` or `zh-Hant`. Incomplete tags such as `en-x` stop conversion. Omit the option to detect the language from the book, with `en` as the fallback. |
+| `--title TEXT` | Explicit book title, overriding detected metadata. |
+| `--author TEXT` | Explicit author, overriding detected metadata. |
+| `--publisher TEXT` | Explicit publisher, overriding detected metadata. |
 | `--table-format html\|markdown` | PDF-only extracted table format. Default: `html`. |
 | `--extract-header true\|false` | PDF-only OCR header extraction. Default: `true`. |
 | `--extract-footer true\|false` | PDF-only OCR footer extraction. Default: `true`. |
@@ -122,7 +126,7 @@ Validation runs `epubcheck` with a timeout (default 120 seconds, `--epubcheck-ti
 ## Desktop App Notes
 
 - Use **Add Books** or drag and drop to queue PDF and CBZ files.
-- Open `Settings...` to set your Mistral API key and conversion toggles (`Include images`, `PDF comic mode`, `Run epubcheck`, `Cache OCR results on this computer`). The API key is required only while pending PDFs exist. Changes to conversion settings take effect when you click Save; Cancel, Escape, or clicking outside discards the draft.
+- Open `Settings...` to set your Mistral API key, `Book language` (`Auto-detect` or a specific language), and conversion toggles (`Include images`, `PDF comic mode`, `Run epubcheck`, `Cache OCR results on this computer`). The API key is required only while pending PDFs exist. Changes to conversion settings take effect when you click Save; Cancel, Escape, or clicking outside discards the draft.
 - The desktop app stores a saved API key outside WebView storage in a private file under its configuration folder (owner-only permissions on Unix), never displays it again, and passes it to the backend inside Rust. A key previously saved in `localStorage` by older versions is migrated once and removed from window storage. `MISTRAL_API_KEY` is used as a fallback when no key is saved; CBZ conversion needs no key.
 - Turning off `Cache OCR results on this computer` passes `no_cache` so PDF pages are not stored in the app cache. The settings dialog explains that PDFs are uploaded to Mistral and deleted afterwards while CBZ stays local.
 - Desktop PDF conversions store OCR cache files in the operating system's app cache directory. CBZ conversion is local and emits no OCR/cache progress stage. Cache write failures are reported as warnings while the converted book is kept.

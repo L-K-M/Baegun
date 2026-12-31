@@ -1,4 +1,5 @@
 use crate::errors::{BaegunError, Result};
+use crate::language;
 use crate::models::{
     BookMetadata, ConvertConfig, ImageAsset, PageProgressionDirection, RenderedBook,
     RenderedChapter,
@@ -749,11 +750,7 @@ fn render_book(
         right_to_left,
         ..
     } = comic_info;
-    let language = if cfg.language.trim().is_empty() || cfg.language.eq_ignore_ascii_case("en") {
-        metadata.language.unwrap_or_else(|| "en".to_string())
-    } else {
-        cfg.language.clone()
-    };
+    let language = language::resolve(&cfg.language, metadata.language.as_deref());
     let title = cfg
         .title
         .clone()
@@ -816,7 +813,8 @@ fn render_page_xhtml(
     height: u32,
 ) -> String {
     format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html class=\"fixed-layout\" xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"{}\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <meta name=\"viewport\" content=\"width={width}, height={height}\" />\n    <title>{}</title>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"../styles/book.css\" />\n  </head>\n  <body class=\"comic-page\">\n    <div class=\"comic-frame\">\n      <img src=\"../images/{}\" alt=\"{}\" />\n    </div>\n  </body>\n</html>\n",
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html class=\"fixed-layout\" xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"{}\" lang=\"{}\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <meta name=\"viewport\" content=\"width={width}, height={height}\" />\n    <title>{}</title>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"../styles/book.css\" />\n  </head>\n  <body class=\"comic-page\">\n    <div class=\"comic-frame\">\n      <img src=\"../images/{}\" alt=\"{}\" />\n    </div>\n  </body>\n</html>\n",
+        xml_escape(language),
         xml_escape(language),
         xml_escape(title),
         xml_escape(image_name),

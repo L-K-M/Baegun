@@ -1,4 +1,5 @@
 use crate::errors::{BaegunError, Result};
+use crate::language;
 use crate::models::{
     BookMetadata, ConvertConfig, ImageAsset, MistralOcrResponse, OcrPage, OcrTable,
     PageProgressionDirection, RenderedBook, RenderedChapter, TableFormat,
@@ -25,10 +26,7 @@ pub fn normalize_to_rendered_book(
     }
 
     let extracted_images = extract_images(&pages, cfg.include_images)?;
-    let language = metadata
-        .language
-        .clone()
-        .unwrap_or_else(|| cfg.language.clone());
+    let language = language::resolve(&cfg.language, metadata.language.as_deref());
 
     let mut page_markdown = Vec::new();
     for page in &pages {
@@ -115,10 +113,7 @@ fn normalize_comic_to_rendered_book(
     source_hash: &str,
 ) -> Result<RenderedBook> {
     let extracted_images = extract_images(pages, true)?;
-    let language = metadata
-        .language
-        .clone()
-        .unwrap_or_else(|| cfg.language.clone());
+    let language = language::resolve(&cfg.language, metadata.language.as_deref());
 
     if extracted_images.images.is_empty() {
         return Err(BaegunError::ocr_schema(
@@ -785,7 +780,7 @@ fn wrap_xhtml_document(title: &str, language: &str, body_html: &str) -> String {
     let escaped_title = xml_escape(title);
     let escaped_lang = xml_escape(language);
     format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"{escaped_lang}\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <title>{escaped_title}</title>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"../styles/book.css\" />\n  </head>\n  <body class=\"chapter\">\n{body_html}\n  </body>\n</html>\n"
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"{escaped_lang}\" lang=\"{escaped_lang}\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <title>{escaped_title}</title>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"../styles/book.css\" />\n  </head>\n  <body class=\"chapter\">\n{body_html}\n  </body>\n</html>\n"
     )
 }
 
@@ -795,7 +790,7 @@ fn render_comic_page_xhtml(title: &str, language: &str, image_src: &str) -> Stri
     let escaped_src = xml_escape(image_src);
 
     format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"{escaped_lang}\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <title>{escaped_title}</title>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"../styles/book.css\" />\n  </head>\n  <body class=\"chapter comic-page\">\n    <div class=\"comic-frame\">\n      <img src=\"{escaped_src}\" alt=\"{escaped_title}\" />\n    </div>\n  </body>\n</html>\n"
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"{escaped_lang}\" lang=\"{escaped_lang}\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <title>{escaped_title}</title>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"../styles/book.css\" />\n  </head>\n  <body class=\"chapter comic-page\">\n    <div class=\"comic-frame\">\n      <img src=\"{escaped_src}\" alt=\"{escaped_title}\" />\n    </div>\n  </body>\n</html>\n"
     )
 }
 

@@ -1,4 +1,5 @@
 use crate::cache;
+use crate::language;
 use crate::mistral;
 use crate::models::{BookMetadata, ConvertConfig, MistralOcrResponse};
 use regex::Regex;
@@ -73,8 +74,12 @@ fn missing_metadata(
         && cover_metadata.author.is_none();
     let publisher_missing =
         missing_opt(cfg.publisher.as_deref()) && pdf_metadata.publisher.is_none();
-    let language_missing =
-        cfg.language.trim().eq_ignore_ascii_case("en") && pdf_metadata.language.is_none();
+    let language_missing = cfg.language.trim().is_empty()
+        && pdf_metadata
+            .language
+            .as_deref()
+            .and_then(language::normalize_tag)
+            .is_none();
     let description_missing = pdf_metadata.description.is_none();
     let subjects_missing = pdf_metadata.subjects.is_empty();
 
@@ -128,15 +133,11 @@ fn resolve_language(
     pdf_language: Option<String>,
     llm_language: Option<String>,
 ) -> Option<String> {
-    let configured = clean_metadata_value(&cfg.language);
-    if configured
+    let detected = pdf_language
         .as_deref()
-        .is_some_and(|language| !language.eq_ignore_ascii_case("en"))
-    {
-        return configured;
-    }
-
-    first_non_empty([pdf_language, llm_language, configured])
+        .and_then(language::normalize_tag)
+        .or_else(|| llm_language.as_deref().and_then(language::normalize_tag));
+    Some(language::resolve(&cfg.language, detected.as_deref()))
 }
 
 fn extract_pdf_metadata(pdf_bytes: &[u8]) -> BookMetadata {
@@ -1375,6 +1376,7 @@ mod tests {
     use super::{
         decode_pdf_string, extract_pdf_metadata, infer_ocr_cover_metadata,
         normalize_shouting_author, normalize_shouting_title, resolve_book_metadata,
+        resolve_language,
     };
     use crate::models::{ConvertConfig, MistralOcrResponse, OcrPage, TableFormat};
     use std::path::PathBuf;
@@ -1836,6 +1838,34 @@ trailer << /Root 1 0 R /Info 9 0 R /Encrypt 8 0 R >>";
     fn strips_xml_control_characters_from_metadata() {
         let metadata = extract_pdf_metadata(b"%PDF-1.4\n<< /Title (A\x00 B) /Author (Ada) >>\n");
         assert_eq!(metadata.title.as_deref(), Some("A B"));
+    }
+
+    #[test]
+    fn explicit_language_overrides_detected_language() {
+        let mut cfg = test_config();
+        cfg.language = "en".to_string();
+        assert_eq!(
+            resolve_language(&cfg, Some("fr".to_string()), None).as_deref(),
+            Some("en")
+        );
+
+        cfg.language.clear();
+        assert_eq!(
+            resolve_language(&cfg, Some("fr".to_string()), Some("English".to_string())).as_deref(),
+            Some("fr")
+        );
+        assert_eq!(
+            resolve_language(&cfg, None, Some("English".to_string())).as_deref(),
+            Some("en")
+        );
+        assert_eq!(
+            resolve_language(&cfg, Some("en\"><x".to_string()), Some("ja".to_string())).as_deref(),
+            Some("ja")
+        );
+        assert_eq!(
+            resolve_language(&cfg, Some("en\"><x".to_string()), None).as_deref(),
+            Some("en")
+        );
     }
 
     #[test]
