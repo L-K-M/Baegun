@@ -664,6 +664,62 @@ fn hanging_epubcheck_fails_conversion_and_preserves_destination() {
 }
 
 #[test]
+fn pdf_checks_destination_before_requiring_api_key_or_reading_content() {
+    let workspace = TestWorkspace::new("destination-preflight");
+    let input_pdf = workspace.path("input/book.pdf");
+    let output_directory = workspace.path("output-dir");
+    let cache_dir = workspace.path("cache");
+    fs::create_dir_all(input_pdf.parent().expect("input parent"))
+        .expect("input directory should be created");
+    fs::create_dir_all(&output_directory).expect("output directory should be created");
+    fs::write(&input_pdf, b"%PDF-1.4\n% preflight fixture\n")
+        .expect("input PDF fixture should be written");
+
+    let mut cfg = fixture_config(input_pdf.clone(), output_directory, cache_dir.clone());
+    cfg.no_cache = true;
+    cfg.api_key = None;
+
+    let error = convert_pdf_to_epub(&cfg)
+        .expect_err("a directory destination should be rejected before OCR");
+    assert_eq!(error.kind, ErrorKind::Epub);
+    assert!(
+        error.message.contains("Output path is a directory"),
+        "{}",
+        error.message
+    );
+    assert!(!cache_dir.exists(), "preflight must run before cache work");
+}
+
+#[test]
+fn pdf_checks_output_parent_before_requiring_api_key() {
+    let workspace = TestWorkspace::new("destination-parent-home");
+    let input_pdf = workspace.path("input/book.pdf");
+    let blocked_parent = workspace.path("not-a-directory");
+    let output_epub = blocked_parent.join("book.epub");
+    let cache_dir = workspace.path("cache");
+    fs::create_dir_all(input_pdf.parent().expect("input parent"))
+        .expect("input directory should be created");
+    fs::write(&input_pdf, b"%PDF-1.4\n% preflight parent fixture\n")
+        .expect("input PDF fixture should be written");
+    fs::write(&blocked_parent, b"file where a directory is needed")
+        .expect("blocked parent fixture should be written");
+
+    let mut cfg = fixture_config(input_pdf, output_epub, cache_dir.clone());
+    cfg.no_cache = true;
+    cfg.api_key = None;
+
+    let error = convert_pdf_to_epub(&cfg)
+        .expect_err("an invalid destination parent should be rejected before OCR");
+    assert_eq!(error.kind, ErrorKind::BadArgs);
+    assert!(
+        !error.message.contains("Missing API key"),
+        "{}",
+        error.message
+    );
+    assert!(!cache_dir.exists());
+}
+
+#[test]
 fn converts_cbz_to_fixed_layout_epub_without_ocr() {
     let workspace = TestWorkspace::new("cbz-conversion");
     let input_cbz = workspace.path("input/book.cbz");
