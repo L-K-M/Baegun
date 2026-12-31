@@ -147,6 +147,7 @@ pub struct RenderedBook {
     pub cover_image: Option<String>,
     pub fixed_layout: bool,
     pub page_progression_direction: PageProgressionDirection,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

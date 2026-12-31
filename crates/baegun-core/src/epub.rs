@@ -399,6 +399,7 @@ mod tests {
             cover_image: None,
             fixed_layout: false,
             page_progression_direction: PageProgressionDirection::LeftToRight,
+            warnings: Vec::new(),
         }
     }
 

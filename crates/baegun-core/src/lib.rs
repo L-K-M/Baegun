@@ -353,6 +353,7 @@ where
         },
     )?;
 
+    warnings.extend(rendered.warnings);
     let summary = ConvertSummary {
         output_path: cfg.output_epub.clone(),
         remote_cleanup,
@@ -460,7 +461,7 @@ where
         chapters: rendered.chapters.len(),
         images: rendered.images.len(),
         cache_hit: false,
-        warnings: Vec::new(),
+        warnings: rendered.warnings,
         validation,
     };
     emit_progress(
