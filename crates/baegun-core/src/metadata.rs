@@ -45,6 +45,8 @@ pub(crate) fn resolve_local_metadata(cfg: &ConvertConfig, pdf_bytes: &[u8]) -> B
         publisher: first_non_empty([cfg.publisher.clone(), pdf_metadata.publisher]),
         description: pdf_metadata.description,
         subjects: pdf_metadata.subjects,
+        year: pdf_metadata.year,
+        isbn: pdf_metadata.isbn,
     }
 }
 
@@ -139,6 +141,8 @@ fn merge_metadata(
         ]),
         description: first_non_empty([pdf_metadata.description, llm_metadata.description]),
         subjects,
+        year: first_non_empty([pdf_metadata.year, cover_metadata.year, llm_metadata.year]),
+        isbn: first_non_empty([pdf_metadata.isbn, cover_metadata.isbn, llm_metadata.isbn]),
     }
 }
 
@@ -179,6 +183,12 @@ pub(crate) fn extract_pdf_metadata(pdf_bytes: &[u8]) -> BookMetadata {
         description: find_pdf_string(info, "Subject")
             .or_else(|| find_xml_text(&pdf_text, "dc:description")),
         subjects: Vec::new(),
+        year: find_xml_text(&pdf_text, "dc:date")
+            .as_deref()
+            .and_then(extract_year_from_text),
+        isbn: find_xml_text(&pdf_text, "dc:identifier")
+            .as_deref()
+            .and_then(normalize_isbn),
     };
 
     if let Some(keywords) =
@@ -218,10 +228,13 @@ fn infer_ocr_cover_metadata(
             .map(|subject| normalize_shouting_title(&subject))
             .or_else(|| source_stem.map(str::to_owned));
     }
+    let imprint = extract_imprint_metadata(ocr_payload);
 
     BookMetadata {
         title,
         author,
+        year: imprint.year,
+        isbn: imprint.isbn,
         ..BookMetadata::default()
     }
 }
@@ -485,6 +498,146 @@ fn cover_candidate_lines(ocr_payload: &MistralOcrResponse) -> Vec<CoverLine> {
         .filter_map(clean_cover_line)
         .take(24)
         .collect()
+}
+
+fn extract_imprint_metadata(ocr_payload: &MistralOcrResponse) -> BookMetadata {
+    let mut pages = ocr_payload.pages.iter().collect::<Vec<_>>();
+    pages.sort_by_key(|page| page.index);
+
+    let mut isbn = None;
+    let mut year = None;
+    let isbn_regex =
+        Regex::new(r"(?i)\bISBN(?:-1[03])?\s*[:\-]?\s*((?:97[89])?(?:[\s\-]?\d){9}[\s\-]?[\dXx])")
+            .ok();
+
+    for page in pages.into_iter().take(6) {
+        if isbn.is_none() {
+            if let Some(regex) = &isbn_regex {
+                for captures in regex.captures_iter(&page.markdown) {
+                    if let Some(parsed) = captures
+                        .get(1)
+                        .and_then(|value| normalize_isbn(value.as_str()))
+                    {
+                        isbn = Some(parsed);
+                        break;
+                    }
+                }
+            }
+        }
+        if year.is_none() {
+            year = extract_year_from_imprint_lines(&page.markdown);
+        }
+        if isbn.is_some() && year.is_some() {
+            break;
+        }
+    }
+
+    BookMetadata {
+        year,
+        isbn,
+        ..BookMetadata::default()
+    }
+}
+
+fn extract_year_from_imprint_lines(markdown: &str) -> Option<String> {
+    const KEYWORDS: [&str; 10] = [
+        "copyright",
+        "©",
+        "(c)",
+        "first published",
+        "published",
+        "printed",
+        "edition",
+        "auflage",
+        "erschienen",
+        "imprint",
+    ];
+    for line in markdown.lines() {
+        let lower = line.to_lowercase();
+        if !KEYWORDS.iter().any(|keyword| lower.contains(keyword)) {
+            continue;
+        }
+        for token in line.split(|character: char| !character.is_ascii_digit()) {
+            if token.len() != 4 {
+                continue;
+            }
+            let Ok(value) = token.parse::<u16>() else {
+                continue;
+            };
+            if (1450..=2100).contains(&value) {
+                return Some(token.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_year_from_text(value: &str) -> Option<String> {
+    value
+        .split(|character: char| !character.is_ascii_digit())
+        .find(|token| token.len() == 4)
+        .filter(|token| {
+            token
+                .parse::<u16>()
+                .is_ok_and(|year| (1450..=2100).contains(&year))
+        })
+        .map(str::to_owned)
+}
+
+pub(crate) fn normalize_isbn(raw: &str) -> Option<String> {
+    let cleaned = raw
+        .chars()
+        .filter_map(|character| {
+            if character.is_ascii_digit() {
+                Some(character)
+            } else if matches!(character, 'X' | 'x') {
+                Some('X')
+            } else {
+                None
+            }
+        })
+        .collect::<String>();
+
+    match cleaned.len() {
+        10 => {
+            if !cleaned[..9]
+                .chars()
+                .all(|character| character.is_ascii_digit())
+            {
+                return None;
+            }
+            let sum = cleaned
+                .chars()
+                .enumerate()
+                .map(|(index, character)| {
+                    let value = character.to_digit(10).unwrap_or(10) as usize;
+                    value * (10 - index)
+                })
+                .sum::<usize>();
+            (sum % 11 == 0).then_some(cleaned)
+        }
+        13 => {
+            if !cleaned.chars().all(|character| character.is_ascii_digit())
+                || !(cleaned.starts_with("978") || cleaned.starts_with("979"))
+            {
+                return None;
+            }
+            let sum = cleaned
+                .chars()
+                .enumerate()
+                .map(|(index, character)| {
+                    let digit = character.to_digit(10).unwrap_or(0) as usize;
+                    if index % 2 == 0 {
+                        digit
+                    } else {
+                        digit * 3
+                    }
+                })
+                .sum::<usize>();
+            (sum % 10 == 0).then_some(cleaned)
+        }
+        _ => None,
+    }
 }
 
 fn infer_cover_title(lines: &[CoverLine]) -> Option<String> {
@@ -1388,7 +1541,7 @@ fn xml_unescape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_pdf_string, extract_pdf_metadata, infer_ocr_cover_metadata,
+        decode_pdf_string, extract_pdf_metadata, infer_ocr_cover_metadata, normalize_isbn,
         normalize_shouting_author, normalize_shouting_title, resolve_book_metadata,
         resolve_language,
     };
@@ -1412,6 +1565,30 @@ endobj
         );
         assert_eq!(metadata.language.as_deref(), Some("en-US"));
         assert_eq!(metadata.subjects, vec!["math", "computing", "history"]);
+    }
+
+    #[test]
+    fn extracts_isbn_and_year_from_imprint() {
+        let payload = ocr_payload(
+            "# Cover Title\n\nCopyright © 2019 Example Press\n\nISBN 978-0-306-40615-7",
+        );
+        let metadata = infer_ocr_cover_metadata(&payload, None);
+        assert_eq!(metadata.year.as_deref(), Some("2019"));
+        assert_eq!(metadata.isbn.as_deref(), Some("9780306406157"));
+    }
+
+    #[test]
+    fn validates_isbn_checksums() {
+        assert_eq!(
+            normalize_isbn("978-0-306-40615-7").as_deref(),
+            Some("9780306406157")
+        );
+        assert_eq!(
+            normalize_isbn("0-306-40615-2").as_deref(),
+            Some("0306406152")
+        );
+        assert_eq!(normalize_isbn("978-0-306-40615-8"), None);
+        assert_eq!(normalize_isbn("not an isbn"), None);
     }
 
     #[test]

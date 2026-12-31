@@ -569,6 +569,11 @@ fn parse_metadata_json(content: &str) -> Option<BookMetadata> {
             .into_iter()
             .take(MAX_SUBJECTS)
             .collect(),
+        year: metadata_string(&value, "year", MAX_METADATA_TEXT_CHARS).filter(|year| {
+            year.len() == 4 && year.chars().all(|character| character.is_ascii_digit())
+        }),
+        isbn: metadata_string(&value, "isbn", MAX_METADATA_TEXT_CHARS)
+            .and_then(|isbn| crate::metadata::normalize_isbn(&isbn)),
     })
 }
 

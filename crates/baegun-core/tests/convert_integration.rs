@@ -350,8 +350,8 @@ endobj
         .expect("epub archive should be readable");
     let content_opf = read_zip_entry(&mut archive, "OEBPS/content.opf");
 
-    assert!(content_opf.contains("<dc:title>Metadata Title</dc:title>"));
-    assert!(content_opf.contains("<dc:creator>Metadata Author</dc:creator>"));
+    assert!(content_opf.contains("<dc:title id=\"title\">Metadata Title</dc:title>"));
+    assert!(content_opf.contains("<dc:creator id=\"creator\">Metadata Author</dc:creator>"));
     assert!(content_opf.contains("<dc:language>fr</dc:language>"));
     assert!(content_opf.contains("<dc:publisher>Baegun Press</dc:publisher>"));
     assert!(content_opf.contains("<dc:description>Metadata description</dc:description>"));
@@ -775,8 +775,8 @@ fn converts_cbz_to_fixed_layout_epub_without_ocr() {
     assert!(!names.contains(&"OEBPS/text/cover.xhtml".to_string()));
 
     let opf = read_zip_entry(&mut archive, "OEBPS/content.opf");
-    assert!(opf.contains("<dc:title>Explicit Title</dc:title>"));
-    assert!(opf.contains("<dc:creator>Archive Writer</dc:creator>"));
+    assert!(opf.contains("<dc:title id=\"title\">Explicit Title</dc:title>"));
+    assert!(opf.contains("<dc:creator id=\"creator\">Archive Writer</dc:creator>"));
     assert!(opf.contains("<dc:language>ja</dc:language>"));
     assert!(opf.contains("<dc:publisher>Archive Press</dc:publisher>"));
     assert!(opf.contains("<dc:description>Archive summary</dc:description>"));
@@ -1159,8 +1159,8 @@ fn pdf_comic_reads_full_page_flate_image_without_api_key() {
     let mut archive = ZipArchive::new(File::open(&output_epub).expect("EPUB should exist"))
         .expect("EPUB should be readable");
     let opf = read_zip_entry(&mut archive, "OEBPS/content.opf");
-    assert!(opf.contains("<dc:title>Scanned Comic</dc:title>"));
-    assert!(opf.contains("<dc:creator>Scanner</dc:creator>"));
+    assert!(opf.contains("<dc:title id="title">Scanned Comic</dc:title>"));
+    assert!(opf.contains("<dc:creator id="creator">Scanner</dc:creator>"));
     assert!(opf.contains("<meta property=\"rendition:layout\">pre-paginated</meta>"));
     assert!(opf.contains("properties=\"cover-image\""));
     let page = read_zip_entry(&mut archive, "OEBPS/text/page-0001.xhtml");

@@ -97,6 +97,8 @@ pub(crate) fn try_extract_local_comic(
         publisher: cfg.publisher.clone().or(metadata.publisher),
         description: metadata.description,
         subjects: metadata.subjects,
+        year: metadata.year,
+        isbn: metadata.isbn,
         source_hash: source_hash.to_owned(),
         chapters,
         images,

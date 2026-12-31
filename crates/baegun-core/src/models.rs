@@ -89,6 +89,10 @@ pub struct BookMetadata {
     pub description: Option<String>,
     #[serde(default)]
     pub subjects: Vec<String>,
+    #[serde(default)]
+    pub year: Option<String>,
+    #[serde(default)]
+    pub isbn: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -141,6 +145,8 @@ pub struct RenderedBook {
     pub publisher: Option<String>,
     pub description: Option<String>,
     pub subjects: Vec<String>,
+    pub year: Option<String>,
+    pub isbn: Option<String>,
     pub source_hash: String,
     pub chapters: Vec<RenderedChapter>,
     pub images: Vec<ImageAsset>,

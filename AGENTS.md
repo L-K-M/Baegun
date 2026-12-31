@@ -34,9 +34,9 @@ No Python runtime or Tk GUI remains in the main architecture.
 - During desktop conversions, backend stage progress events are emitted and shown in the progress modal. PDF uses input, OCR, normalize, package, optional validate, and complete; CBZ omits OCR/cache work.
 - The desktop queue supports per-file removal, and the progress modal includes a cancel button that stops the running conversion cooperatively (retry sleeps, network cleanup, stage boundaries) and the remaining queue; OCR requests already in flight finish or time out, uploaded files are still deleted, and a paid OCR answer is cached before stopping.
 - EPUB output marks the first extracted image from the first PDF page as the cover image.
-- EPUB metadata is resolved from explicit config, cover/title-page OCR text, PDF metadata, and best-effort Mistral LLM generation from OCR content when needed.
+- EPUB metadata is resolved from explicit config, cover/title-page OCR text, PDF metadata, imprint ISBN/year lines, and best-effort Mistral LLM generation from OCR content when needed. OPF metadata includes main/subtitle titles, multiple creators with `file-as` sort names, publication year, and a separate ISBN identifier when available.
 - Use `oxilangtag` for BCP-47 parsing after mapping language names and replacing underscores. Reject malformed configured tags before conversion. Ignore malformed detected values and fall back to `en` if detection fails. A valid explicit language always wins. Generated XHTML carries both `xml:lang` and `lang`.
-- CBZ metadata is parsed locally from one bounded root `ComicInfo.xml`; explicit config wins. Deleted page records are filtered, and only `Manga=YesAndRightToLeft` enables RTL.
+- CBZ metadata is parsed locally from one bounded root `ComicInfo.xml` (title, writer, publisher, summary, language); explicit config wins. Deleted page records are filtered, and only `Manga=YesAndRightToLeft` enables RTL.
 - Desktop validation resolves `epubcheck` from `PATH`, bundled resources, common Homebrew/MacPorts locations, or `EPUBCHECK_BIN`; requests cannot supply an executable path.
 - Desktop conversion requests cannot choose cache/debug directories or keep uploaded files; cache stays in the app cache directory, a request can pass `no_cache: true` to skip reading/writing it, no debug files are written, and uploads are always deleted.
 - Desktop requests validate source/output paths in Rust: absolute existing PDF/CBZ input, absolute `.epub` output named after the input (optional `-N` collision suffix) directly inside an existing directory, and never an existing directory target.
@@ -134,7 +134,8 @@ Important types:
 Key modules:
 
 - `mistral.rs`: file upload + OCR request + retry + cleanup
-- `metadata.rs`: PDF metadata extraction (byte-level UTF-16/UTF-8/PDFDocEncoding Info strings, balanced literal parentheses, XML-safe filtering) + metadata merge + optional LLM enrichment
+- `metadata.rs`: PDF metadata extraction (byte-level UTF-16/UTF-8/PDFDocEncoding Info strings, balanced literal parentheses, XML-safe filtering) + imprint ISBN/year parsing + metadata merge + optional LLM enrichment
+- `epub.rs`: OPF metadata including title parts, creators and sort names, date, ISBN identifiers; packaging (zip + `content.opf` + `nav.xhtml`)
 - `cache.rs`: `.baegun-cache` SHA256-keyed OCR payload cache
 - `cbz.rs`: safe local CBZ inspection, ComicInfo parsing, image validation/order, and fixed-layout rendering
 - `pdf_comic.rs`: local extraction of full-page images from scanned PDF comic mode
