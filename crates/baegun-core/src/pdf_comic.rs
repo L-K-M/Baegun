@@ -106,6 +106,7 @@ pub(crate) fn try_extract_local_comic(
         fixed_layout: true,
         page_progression_direction: PageProgressionDirection::LeftToRight,
         warnings: Vec::new(),
+        extras: Default::default(),
     })
 }
 

@@ -4,7 +4,7 @@ use crate::language;
 use crate::line_layout::prepare_markdown;
 use crate::math::{escape_currency_dollars, render_math};
 use crate::models::{
-    BookMetadata, ConvertConfig, ImageAsset, MistralOcrResponse, OcrPage, OcrTable,
+    BookExtras, BookMetadata, ConvertConfig, ImageAsset, MistralOcrResponse, OcrPage, OcrTable,
     PageProgressionDirection, RenderedBook, RenderedChapter, TableFormat,
 };
 use crate::notes::FootnoteStore;
@@ -120,6 +120,7 @@ pub fn normalize_to_rendered_book(
         fixed_layout: false,
         page_progression_direction: PageProgressionDirection::LeftToRight,
         warnings: extracted_images.warnings,
+        extras: BookExtras::default(),
     })
 }
 
@@ -209,6 +210,7 @@ fn normalize_comic_to_rendered_book(
         fixed_layout: false,
         page_progression_direction: PageProgressionDirection::LeftToRight,
         warnings: extracted_images.warnings,
+        extras: BookExtras::default(),
     })
 }
 

@@ -1032,6 +1032,65 @@ fn truncated_zip_gets_a_hint() {
 }
 
 #[test]
+fn cbz_maps_series_credits_dates_and_folder_navigation() {
+    let workspace = TestWorkspace::new("cbz-metadata-navigation");
+    let input_cbz = workspace.path("input/book.cbz");
+    let output_epub = workspace.path("output/book.epub");
+    fs::create_dir_all(input_cbz.parent().expect("input parent should exist"))
+        .expect("input directory should be created");
+
+    let page_one = png_with_text("page", "ONE");
+    let page_two = png_with_text("page", "TWO");
+    let page_three = png_with_text("page", "THREE");
+    write_cbz(
+        &input_cbz,
+        &[
+            (
+                "ComicInfo.xml",
+                br#"<ComicInfo><Title>Haruko</Title><Series>Haruko Stories</Series><Number>2</Number><Volume>1</Volume><Year>2012</Year><Month>4</Month><Writer>Yoshitoki Oima</Writer><Penciller>Artist Name</Penciller><Colorist>Colour Artist</Colorist><Genre>Drama, School</Genre><Tags>Comedy</Tags><ISBN>978-1-234-56789-0</ISBN><Web>https://example.com/haruko</Web><LanguageISO>ja</LanguageISO><Manga>YesAndRightToLeft</Manga></ComicInfo>"#,
+            ),
+            ("Chapter 1/01.png", &page_one),
+            ("Chapter 1/02.png", &page_two),
+            ("Chapter 2/01.png", &page_three),
+        ],
+    );
+    let cfg = fixture_config(input_cbz, output_epub.clone(), workspace.path("cache"));
+    let summary = convert_to_epub(&cfg).expect("CBZ should convert");
+    assert_eq!(summary.pages_processed, 3);
+
+    let mut archive = ZipArchive::new(File::open(&output_epub).expect("EPUB should exist"))
+        .expect("EPUB should be readable");
+    let opf = read_zip_entry(&mut archive, "OEBPS/content.opf");
+    assert!(opf.contains("<dc:title id=\"title\">Haruko</dc:title>"));
+    assert!(opf.contains("<dc:creator id=\"creator\">Yoshitoki Oima</dc:creator>"));
+    assert!(opf.contains("<dc:subject>Drama</dc:subject>"));
+    assert!(opf.contains("<dc:subject>School</dc:subject>"));
+    assert!(opf.contains("<dc:subject>Comedy</dc:subject>"));
+    assert!(opf.contains("<dc:date>2012-04</dc:date>"));
+    assert!(opf
+        .contains("<meta property=\"belongs-to-collection\" id=\"series\">Haruko Stories</meta>"));
+    assert!(opf.contains("<meta refines=\"#series\" property=\"group-position\">2</meta>"));
+    assert!(opf.contains("<meta property=\"schema:volumeNumber\">1</meta>"));
+    assert!(opf.contains("<dc:contributor id=\"contributor-1\">Artist Name</dc:contributor>"));
+    assert!(opf.contains(
+        "<meta refines=\"#contributor-1\" property=\"role\" scheme=\"marc:relators\">ill</meta>"
+    ));
+    assert!(opf.contains("<dc:contributor id=\"contributor-2\">Colour Artist</dc:contributor>"));
+    assert!(opf.contains(
+        "<meta refines=\"#contributor-2\" property=\"role\" scheme=\"marc:relators\">clr</meta>"
+    ));
+    assert!(opf.contains("<dc:identifier>urn:isbn:9781234567890</dc:identifier>"));
+    assert!(opf.contains("<dc:source>https://example.com/haruko</dc:source>"));
+    assert!(opf.contains("page-progression-direction=\"rtl\""));
+
+    let nav = read_zip_entry(&mut archive, "OEBPS/nav.xhtml");
+    assert!(nav.contains("<a href=\"text/page-0001.xhtml\">Chapter 1</a>"));
+    assert!(nav.contains("<a href=\"text/page-0003.xhtml\">Chapter 2</a>"));
+    assert!(nav.contains("      <li><a href=\"text/page-0001.xhtml\">Page 1</a></li>"));
+    assert!(nav.contains("epub:type=\"page-list\""));
+}
+
+#[test]
 fn cbz_rejects_path_traversal_entries() {
     let workspace = TestWorkspace::new("cbz-traversal");
     let input_cbz = workspace.path("bad.cbz");
@@ -1159,8 +1218,8 @@ fn pdf_comic_reads_full_page_flate_image_without_api_key() {
     let mut archive = ZipArchive::new(File::open(&output_epub).expect("EPUB should exist"))
         .expect("EPUB should be readable");
     let opf = read_zip_entry(&mut archive, "OEBPS/content.opf");
-    assert!(opf.contains("<dc:title id="title">Scanned Comic</dc:title>"));
-    assert!(opf.contains("<dc:creator id="creator">Scanner</dc:creator>"));
+    assert!(opf.contains("<dc:title id=\"title\">Scanned Comic</dc:title>"));
+    assert!(opf.contains("<dc:creator id=\"creator\">Scanner</dc:creator>"));
     assert!(opf.contains("<meta property=\"rendition:layout\">pre-paginated</meta>"));
     assert!(opf.contains("properties=\"cover-image\""));
     let page = read_zip_entry(&mut archive, "OEBPS/text/page-0001.xhtml");

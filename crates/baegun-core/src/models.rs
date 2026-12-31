@@ -137,6 +137,30 @@ pub struct OcrTable {
     pub extra: HashMap<String, Value>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct BookExtras {
+    pub series: Option<BookSeries>,
+    pub contributors: Vec<BookContributor>,
+    pub date: Option<String>,
+    pub source_url: Option<String>,
+    pub identifiers: Vec<String>,
+    /// Per-chapter section labels for fixed-layout books (folder names).
+    pub page_groups: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BookSeries {
+    pub name: String,
+    pub position: Option<String>,
+    pub volume: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BookContributor {
+    pub name: String,
+    pub role: &'static str,
+}
+
 #[derive(Debug, Clone)]
 pub struct RenderedBook {
     pub title: String,
@@ -154,6 +178,7 @@ pub struct RenderedBook {
     pub fixed_layout: bool,
     pub page_progression_direction: PageProgressionDirection,
     pub warnings: Vec<String>,
+    pub extras: BookExtras,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
