@@ -4,10 +4,11 @@
 #
 # Usage: scripts/appimage-system-libraries.sh FILE.AppImage
 #
-# The linuxdeploy that Tauri runs bundles libwayland-client. Where the
-# system's Mesa is newer than that copy, as on Fedora 45, the web view fails
-# with "Could not create default EGL display" and the window stays empty.
-# AppImage lists it among the libraries not to bundle:
+# Older linuxdeploy releases bundled libwayland-client. Where the system's
+# Mesa is newer than that copy, as on Fedora 45, the web view fails with
+# "Could not create default EGL display" and the window stays empty. Newer
+# releases already exclude it, making the repack a no-op. AppImage lists it
+# among the libraries not to bundle:
 # https://github.com/AppImageCommunity/pkg2appimage/blob/master/excludelist
 #
 # Needs squashfs-tools and binutils. Repacking invalidates a signature, so sign afterwards.
@@ -40,14 +41,18 @@ block="$(sed -n 's/^Block size \([0-9]*\).*/\1/p' <<<"$params")"
 [ -n "$compression" ] && [ -n "$block" ] || die "cannot read the file system of $appimage"
 
 unsquashfs -n -no-xattrs -o "$offset" -d "$work/root" "$appimage" >/dev/null
+removed_any=0
 for library in "${SYSTEM_LIBRARIES[@]}"; do
-  # Say so when the library is not there. A bundler that stopped putting it
-  # in, or moved it, would otherwise ship the AppImage unchanged with a
-  # "repacked" and exit status 0.
-  removed="$(find "$work/root" -name "$library" -delete -printf 'removed %P\n')"
-  [ -n "$removed" ] || die "nothing to take out: $library is not in ${appimage##*/}"
-  printf '%s\n' "$removed"
+  removed="$(find "$work/root" -name "$library" -print -delete)"
+  if [[ -n "$removed" ]]; then
+    while IFS= read -r file; do printf 'removed %s\n' "${file#"$work/root/"}"; done <<<"$removed"
+    removed_any=1
+  fi
 done
+((removed_any)) || {
+  echo "no bundled system libraries in ${appimage##*/}; left unchanged"
+  exit 0
+}
 mksquashfs "$work/root" "$work/files" -root-owned -noappend -no-xattrs -no-progress \
   -comp "$compression" -b "$block" >/dev/null
 
