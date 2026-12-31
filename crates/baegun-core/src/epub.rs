@@ -345,6 +345,22 @@ aside.callout {
   padding: 0.6rem 0.8rem;
   margin: 0.9rem 0;
 }
+
+figure.figure,
+figure.table {
+  margin: 1rem 0;
+}
+
+figure img {
+  display: block;
+  margin: 0 auto;
+}
+
+figcaption {
+  font-size: 0.9em;
+  font-style: italic;
+  margin-top: 0.4rem;
+}
 "#
 }
 

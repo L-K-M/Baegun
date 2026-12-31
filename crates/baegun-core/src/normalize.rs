@@ -1,3 +1,4 @@
+use crate::captions::group_captions;
 use crate::errors::{BaegunError, Result};
 use crate::language;
 use crate::line_layout::prepare_markdown;
@@ -1103,8 +1104,8 @@ fn render_markdown_to_html(markdown: &str) -> String {
         .replace("</blockquote>", "</aside>");
 
     let html_output = make_xhtml_compatible(&html_output);
-
-    add_heading_anchors(html_output)
+    let html_output = add_heading_anchors(html_output);
+    group_captions(html_output)
 }
 
 /// Best-effort hardening of a rendered HTML fragment toward well-formed XHTML.

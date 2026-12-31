@@ -1,5 +1,6 @@
 mod cache;
 mod cancel;
+mod captions;
 mod cbz;
 mod epub;
 mod errors;
