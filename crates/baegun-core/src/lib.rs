@@ -473,6 +473,7 @@ mod tests {
             no_cache: false,
             validate: false,
             epubcheck_bin: "epubcheck".to_string(),
+            epubcheck_timeout_secs: crate::DEFAULT_EPUBCHECK_TIMEOUT_SECS,
             keep_remote_file: false,
             fail_on_warn: false,
             debug_dir: None,
