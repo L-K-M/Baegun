@@ -3,6 +3,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -206,10 +207,20 @@ pub struct RenderedChapter {
 }
 
 #[derive(Debug, Clone)]
+pub enum ImageBytes {
+    Memory(Vec<u8>),
+    Spooled {
+        file: Arc<tempfile::NamedTempFile>,
+        offset: u64,
+        length: u64,
+    },
+}
+
+#[derive(Debug, Clone)]
 pub struct ImageAsset {
     pub file_name: String,
     pub media_type: String,
-    pub bytes: Vec<u8>,
+    pub bytes: ImageBytes,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

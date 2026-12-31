@@ -1,9 +1,9 @@
 use crate::errors::{BaegunError, Result};
-use crate::models::{PageProgressionDirection, RenderedBook};
+use crate::models::{ImageBytes, PageProgressionDirection, RenderedBook};
 use crate::output::AtomicOutput;
 use regex::Regex;
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use zip::write::FileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -84,7 +84,28 @@ fn write_epub(book: &RenderedBook, file: &mut File) -> Result<()> {
         };
         zip.start_file(&zip_path, options)
             .map_err(zip_error(&zip_path))?;
-        zip.write_all(&image.bytes).map_err(io_error(&zip_path))?;
+        match &image.bytes {
+            ImageBytes::Memory(bytes) => {
+                zip.write_all(bytes).map_err(io_error(&zip_path))?;
+            }
+            ImageBytes::Spooled {
+                file,
+                offset,
+                length,
+            } => {
+                let mut reader = File::open(file.path()).map_err(io_error(&zip_path))?;
+                reader
+                    .seek(SeekFrom::Start(*offset))
+                    .map_err(io_error(&zip_path))?;
+                let mut limited = reader.take(*length);
+                std::io::copy(&mut limited, &mut zip).map_err(io_error(&zip_path))?;
+                if limited.limit() != 0 {
+                    return Err(BaegunError::epub(format!(
+                        "Failed writing '{zip_path}': spooled image ended early."
+                    )));
+                }
+            }
+        }
     }
 
     zip.finish().map_err(|error| {
@@ -1114,11 +1135,15 @@ fn io_error(path: &str) -> impl Fn(std::io::Error) -> BaegunError + '_ {
 mod tests {
     use super::{book_css, build_content_opf, build_nav_xhtml, package_and_publish};
     use crate::errors::{BaegunError, ErrorKind, Result};
-    use crate::models::{ImageAsset, PageProgressionDirection, RenderedBook, RenderedChapter};
+    use crate::models::{
+        ImageAsset, ImageBytes, PageProgressionDirection, RenderedBook, RenderedChapter,
+    };
     use crate::output::{ensure_destination_is_distinct, open_source_distinct_from_destination};
     use std::ffi::OsString;
     use std::fs::{self, File};
+    use std::io::{Read, Seek, Write};
     use std::path::Path;
+    use std::sync::Arc;
     use zip::ZipArchive;
 
     fn sample_book() -> RenderedBook {
@@ -1289,7 +1314,7 @@ mod tests {
         book.images.push(ImageAsset {
             file_name: "cover.jpg".to_string(),
             media_type: "image/jpeg".to_string(),
-            bytes: Vec::new(),
+            bytes: ImageBytes::Memory(Vec::new()),
         });
         book.chapters[0].xhtml =
             "<html><body><img src=\"../images/cover.jpg\" alt=\"Cover\" /></body></html>"
@@ -1409,6 +1434,49 @@ mod tests {
         without_publisher.publisher = None;
         let opf_without_publisher = build_content_opf(&without_publisher);
         assert!(opf_without_publisher.contains("<meta property=\"pageBreakSource\">Ledger</meta>"));
+    }
+
+    #[test]
+    fn spooled_image_assets_are_streamed_into_the_epub() {
+        let directory = tempfile::tempdir().expect("temporary directory should be created");
+        let destination = directory.path().join("book.epub");
+        let mut spool = tempfile::NamedTempFile::new().expect("spool should be created");
+        spool
+            .write_all(b"unrelated prefix")
+            .expect("prefix should be written");
+        let offset = spool.stream_position().expect("position should be known");
+        let payload = b"\xff\xd8spooled image payload";
+        spool.write_all(payload).expect("payload should be written");
+        spool.flush().expect("spool should flush");
+
+        let mut book = sample_book();
+        book.images.push(ImageAsset {
+            file_name: "page-0001.jpg".to_string(),
+            media_type: "image/jpeg".to_string(),
+            bytes: ImageBytes::Spooled {
+                file: Arc::new(spool),
+                offset,
+                length: payload.len() as u64,
+            },
+        });
+        package_and_publish(
+            &book,
+            &destination,
+            |_| Ok::<(), BaegunError>(()),
+            || Ok(()),
+        )
+        .expect("spooled image book should publish");
+
+        let mut archive = ZipArchive::new(File::open(&destination).expect("EPUB should exist"))
+            .expect("EPUB should be readable");
+        let mut entry = archive
+            .by_name("OEBPS/images/page-0001.jpg")
+            .expect("image entry should exist");
+        let mut bytes = Vec::new();
+        entry
+            .read_to_end(&mut bytes)
+            .expect("image entry should read");
+        assert_eq!(bytes, payload);
     }
 
     #[test]

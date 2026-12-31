@@ -1,6 +1,6 @@
 use crate::metadata;
 use crate::models::{
-    ConvertConfig, ImageAsset, PageProgressionDirection, RenderedBook, RenderedChapter,
+    ConvertConfig, ImageAsset, ImageBytes, PageProgressionDirection, RenderedBook, RenderedChapter,
 };
 use lopdf::content::Content;
 use lopdf::{Document, LoadOptions, Object, ObjectId};
@@ -86,7 +86,7 @@ pub(crate) fn try_extract_local_comic(
         images.push(ImageAsset {
             file_name,
             media_type: page.media_type.to_string(),
-            bytes: page.bytes,
+            bytes: ImageBytes::Memory(page.bytes),
         });
     }
 

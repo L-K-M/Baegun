@@ -4,7 +4,8 @@ use crate::language;
 use crate::line_layout::prepare_markdown;
 use crate::math::{escape_currency_dollars, render_math};
 use crate::models::{
-    BookExtras, BookMetadata, ConvertConfig, ImageAsset, MistralOcrResponse, OcrPage, OcrTable,
+    BookExtras, BookMetadata, ConvertConfig, ImageAsset, ImageBytes, MistralOcrResponse, OcrPage,
+    OcrTable,
     PageProgressionDirection, RenderedBook, RenderedChapter, TableFormat,
 };
 use crate::notes::FootnoteStore;
@@ -338,7 +339,7 @@ fn extract_images(pages: &[OcrPage], include_images: bool) -> Result<ExtractedIm
             images.push(ImageAsset {
                 file_name,
                 media_type: media_type.to_owned(),
-                bytes,
+                bytes: ImageBytes::Memory(bytes),
             });
         }
 

@@ -6,7 +6,7 @@ use crate::comic_image::{
 use crate::errors::{BaegunError, Result};
 use crate::language;
 use crate::models::{
-    BookContributor, BookExtras, BookMetadata, BookSeries, ConvertConfig, ImageAsset,
+    BookContributor, BookExtras, BookMetadata, BookSeries, ConvertConfig, ImageAsset, ImageBytes,
     PageProgressionDirection, RenderedBook, RenderedChapter,
 };
 use quick_xml::encoding::Decoder;
@@ -16,8 +16,9 @@ use quick_xml::Reader;
 use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
 use std::fs::File;
-use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
+use std::io::{BufReader, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path};
+use std::sync::Arc;
 use zip::result::ZipError;
 use zip::ZipArchive;
 
@@ -28,6 +29,7 @@ const MAX_TOTAL_EXPANDED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_COMPRESSION_RATIO: u64 = 1_000;
 const MAX_COMIC_INFO_BYTES: u64 = 1024 * 1024;
 const READ_BUFFER_BYTES: usize = 64 * 1024;
+const SPOOL_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug)]
 struct EntryDescriptor {
@@ -53,7 +55,7 @@ struct ComicPage {
     extension: &'static str,
     width: u32,
     height: u32,
-    bytes: Vec<u8>,
+    bytes: ImageBytes,
 }
 
 #[derive(Debug, Default)]
@@ -102,6 +104,30 @@ pub(crate) fn load_cbz(
     })?;
 
     let descriptors = inspect_archive(&mut archive, cancel)?;
+    let candidate_bytes = descriptors
+        .iter()
+        .filter(|descriptor| descriptor.kind == EntryKind::ImageCandidate)
+        .try_fold(0_u64, |total, descriptor| {
+            total.checked_add(descriptor.declared_size)
+        })
+        .unwrap_or(u64::MAX);
+    let use_spool = candidate_bytes > SPOOL_THRESHOLD_BYTES;
+    let spool = if use_spool {
+        Some(Arc::new(tempfile::NamedTempFile::new().map_err(
+            |error| {
+                BaegunError::internal(format!("Failed creating temporary CBZ page spool: {error}"))
+            },
+        )?))
+    } else {
+        None
+    };
+    let mut spool_writer = match spool.as_ref() {
+        Some(file) => Some(file.reopen().map_err(|error| {
+            BaegunError::internal(format!("Failed opening temporary CBZ page spool: {error}"))
+        })?),
+        None => None,
+    };
+    let mut spool_offset = 0_u64;
     let mut comic_info = ComicInfo::default();
     let mut pages = Vec::new();
     let mut conversions = Vec::<((&'static str, &'static str), usize)>::new();
@@ -154,6 +180,27 @@ pub(crate) fn load_cbz(
                         if image.rotated {
                             rotated_pages.push(descriptor.path.clone());
                         }
+                        let stored = match (spool.as_ref(), spool_writer.as_mut()) {
+                            (Some(spool), Some(writer)) => {
+                                writer.write_all(&image.bytes).map_err(|error| {
+                                    BaegunError::internal(format!(
+                                        "Failed spooling CBZ page '{}': {error}",
+                                        descriptor.path
+                                    ))
+                                })?;
+                                let offset = spool_offset;
+                                let length = image.bytes.len() as u64;
+                                spool_offset = spool_offset.checked_add(length).ok_or_else(|| {
+                                    BaegunError::internal("CBZ page spool size overflowed.")
+                                })?;
+                                ImageBytes::Spooled {
+                                    file: Arc::clone(spool),
+                                    offset,
+                                    length,
+                                }
+                            }
+                            _ => ImageBytes::Memory(image.bytes),
+                        };
                         pages.push(ComicPage {
                             source_index: descriptor.index,
                             source_path: descriptor.path,
@@ -161,7 +208,7 @@ pub(crate) fn load_cbz(
                             extension: image.extension,
                             width: image.width,
                             height: image.height,
-                            bytes: image.bytes,
+                            bytes: stored,
                         });
                     }
                     Err(reason) if has_image_extension(&descriptor.path) || known_signature => {
@@ -177,6 +224,7 @@ pub(crate) fn load_cbz(
             }
         }
     }
+    drop(spool_writer);
 
     let mut warnings = Vec::new();
     for ((from, to), count) in conversions {
@@ -1250,6 +1298,7 @@ mod tests {
         apply_comic_info_pages, limited_name_list, natural_path_cmp, parse_comic_info,
         validate_observed_limits, ComicPage, MAX_COMPRESSION_RATIO,
     };
+    use crate::models::ImageBytes;
     use std::cmp::Ordering;
 
     #[test]
@@ -1301,8 +1350,8 @@ mod tests {
         let pages = (0..3).map(dummy_page).collect();
         let (pages, cover) = apply_comic_info_pages(pages, &[], &parsed.pages);
         assert_eq!(pages.len(), 2);
-        assert_eq!(pages[0].bytes, vec![1]);
-        assert_eq!(pages[1].bytes, vec![2]);
+        assert!(matches!(&pages[0].bytes, ImageBytes::Memory(bytes) if bytes == &[1]));
+        assert!(matches!(&pages[1].bytes, ImageBytes::Memory(bytes) if bytes == &[2]));
         assert_eq!(cover, 1);
     }
 
@@ -1317,8 +1366,8 @@ mod tests {
         let (pages, cover) = apply_comic_info_pages(pages, &left_out, &parsed.pages);
 
         assert_eq!(pages.len(), 2);
-        assert_eq!(pages[0].bytes, vec![0]);
-        assert_eq!(pages[1].bytes, vec![3]);
+        assert!(matches!(&pages[0].bytes, ImageBytes::Memory(bytes) if bytes == &[0]));
+        assert!(matches!(&pages[1].bytes, ImageBytes::Memory(bytes) if bytes == &[3]));
         assert_eq!(cover, 1);
     }
 
@@ -1380,7 +1429,7 @@ mod tests {
             extension: "png",
             width: 1,
             height: 1,
-            bytes: vec![index],
+            bytes: ImageBytes::Memory(vec![index]),
         }
     }
 
