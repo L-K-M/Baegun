@@ -4,7 +4,7 @@ mod report;
 use baegun_core::{
     cache_stats, clear_cache, convert_to_epub_with_progress, detect_source_format,
     estimate_ocr_cost_usd, estimate_pdf_page_count, list_cache_entries, BaegunError, ConvertConfig,
-    ConvertStage, ConvertSummary, ErrorKind, PageSelection, SourceFormat, TableFormat,
+    ConvertStage, ConvertSummary, ErrorKind, OcrBackend, PageSelection, SourceFormat, TableFormat,
     DECEMBER_2026_OCR_USD_PER_1000_PAGES, OCR_PRICING_URL,
 };
 use clap::{ArgAction, Args, Parser, Subcommand};
@@ -102,6 +102,9 @@ enum CacheCommand {
 struct CommonConvertArgs {
     #[arg(long = "api-key")]
     api_key: Option<String>,
+
+    #[arg(long, default_value_t = OcrBackend::Mistral, help = "OCR provider: mistral or llamaparse")]
+    provider: OcrBackend,
 
     #[arg(long, default_value = "mistral-ocr-latest")]
     model: String,
@@ -278,7 +281,7 @@ fn run_convert(args: ConvertArgs) -> Result<(), BaegunError> {
         .output
         .unwrap_or_else(|| default_single_output_path(&args.input));
 
-    let api_key = resolve_api_key(args.options.api_key.clone());
+    let api_key = resolve_api_key(args.options.api_key.clone(), args.options.provider);
 
     let table_format = args
         .options
@@ -287,7 +290,7 @@ fn run_convert(args: ConvertArgs) -> Result<(), BaegunError> {
         .map_err(BaegunError::bad_args)?;
     let pages = resolve_page_selection(&args.options)?;
     if args.options.estimate {
-        return estimate_input(&args.input, pages.as_deref());
+        return estimate_input(&args.input, pages.as_deref(), args.options.provider);
     }
 
     let json = args.options.json;
@@ -380,7 +383,7 @@ fn run_convert_batch(args: ConvertBatchArgs) -> Result<(), BaegunError> {
         .clone()
         .unwrap_or_else(|| args.input_dir.clone());
 
-    let api_key = resolve_api_key(args.options.api_key.clone());
+    let api_key = resolve_api_key(args.options.api_key.clone(), args.options.provider);
 
     let table_format = args
         .options
@@ -399,7 +402,7 @@ fn run_convert_batch(args: ConvertBatchArgs) -> Result<(), BaegunError> {
     }
     if args.options.estimate {
         for input in &scan.files {
-            estimate_input(input, pages.as_deref())?;
+            estimate_input(input, pages.as_deref(), args.options.provider)?;
         }
         return Ok(());
     }
@@ -1027,6 +1030,7 @@ fn build_config(
         input_pdf,
         output_epub,
         api_key,
+        provider: options.provider,
         model: options.model.clone(),
         pages,
         title: options.title.clone(),
@@ -1072,7 +1076,11 @@ fn resolve_pages(preview: bool, pages: Option<&str>) -> Result<Option<String>, B
     }
 }
 
-fn estimate_input(input: &Path, pages: Option<&str>) -> Result<(), BaegunError> {
+fn estimate_input(
+    input: &Path,
+    pages: Option<&str>,
+    provider: OcrBackend,
+) -> Result<(), BaegunError> {
     let format = detect_source_format(input)?;
     match format {
         SourceFormat::Cbz => {
@@ -1111,12 +1119,19 @@ fn estimate_input(input: &Path, pages: Option<&str>) -> Result<(), BaegunError> 
             }
             if let Some(count) = pages_to_ocr {
                 println!("Pages to OCR: {count}");
-                println!(
-                    "Estimated OCR cost: about ${:.3} at the December 2026 price of ${:.2} per 1,000 pages (see {} for current pricing)",
-                    estimate_ocr_cost_usd(count),
-                    DECEMBER_2026_OCR_USD_PER_1000_PAGES,
-                    OCR_PRICING_URL
-                );
+                if provider == OcrBackend::Mistral {
+                    println!(
+                        "Estimated OCR cost: about ${:.3} at the December 2026 price of ${:.2} per 1,000 pages (see {} for current pricing)",
+                        estimate_ocr_cost_usd(count),
+                        DECEMBER_2026_OCR_USD_PER_1000_PAGES,
+                        OCR_PRICING_URL
+                    );
+                } else {
+                    println!(
+                        "Estimated OCR cost: not available for {}; its pricing depends on the selected tier.",
+                        provider.display_name()
+                    );
+                }
             } else {
                 println!(
                     "Estimated OCR cost: unknown without a page count; use --pages 1-10 to try a small selection."
@@ -1128,9 +1143,9 @@ fn estimate_input(input: &Path, pages: Option<&str>) -> Result<(), BaegunError> 
     }
 }
 
-fn resolve_api_key(arg_value: Option<String>) -> Option<String> {
+fn resolve_api_key(arg_value: Option<String>, provider: OcrBackend) -> Option<String> {
     arg_value
-        .or_else(|| env::var("MISTRAL_API_KEY").ok())
+        .or_else(|| env::var(provider.api_key_env()).ok())
         .filter(|value| !value.trim().is_empty())
 }
 

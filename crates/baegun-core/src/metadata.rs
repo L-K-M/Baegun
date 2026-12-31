@@ -1,7 +1,7 @@
 use crate::cache;
 use crate::language;
 use crate::mistral;
-use crate::models::{BookMetadata, ConvertConfig, MistralOcrResponse};
+use crate::models::{BookMetadata, ConvertConfig, MistralOcrResponse, OcrBackend};
 use regex::Regex;
 use std::collections::HashSet;
 
@@ -58,6 +58,12 @@ fn resolve_llm_metadata(
     cache_key: &str,
     warnings: &mut Vec<String>,
 ) -> Option<BookMetadata> {
+    // The enrichment request uses Mistral chat completions with the Mistral
+    // credentials, so never send a key from another OCR provider there.
+    if !llm_enrichment_allowed(cfg) {
+        return None;
+    }
+
     if let Some(cached) = cache::load_cached_metadata(cfg, cache_key) {
         return Some(cached);
     }
@@ -75,6 +81,10 @@ fn resolve_llm_metadata(
         )),
     }
     Some(generated)
+}
+
+fn llm_enrichment_allowed(cfg: &ConvertConfig) -> bool {
+    cfg.provider == OcrBackend::Mistral
 }
 
 fn missing_metadata(
@@ -1541,11 +1551,11 @@ fn xml_unescape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_pdf_string, extract_pdf_metadata, infer_ocr_cover_metadata, normalize_isbn,
-        normalize_shouting_author, normalize_shouting_title, resolve_book_metadata,
+        decode_pdf_string, extract_pdf_metadata, infer_ocr_cover_metadata, llm_enrichment_allowed,
+        normalize_isbn, normalize_shouting_author, normalize_shouting_title, resolve_book_metadata,
         resolve_language,
     };
-    use crate::models::{ConvertConfig, MistralOcrResponse, OcrPage, TableFormat};
+    use crate::models::{ConvertConfig, MistralOcrResponse, OcrBackend, OcrPage, TableFormat};
     use std::path::PathBuf;
 
     #[test]
@@ -2096,6 +2106,7 @@ trailer << /Root 1 0 R /Info 9 0 R /Encrypt 8 0 R >>";
             input_pdf: PathBuf::from("in.pdf"),
             output_epub: PathBuf::from("out.epub"),
             api_key: None,
+            provider: crate::models::OcrBackend::Mistral,
             model: "mistral-ocr-latest".to_string(),
             pages: None,
             title: None,
@@ -2135,5 +2146,12 @@ trailer << /Root 1 0 R /Info 9 0 R /Encrypt 8 0 R >>";
             model: None,
             usage_info: None,
         }
+    }
+    #[test]
+    fn llm_enrichment_stays_on_mistral_provider() {
+        let mut cfg = test_config();
+        assert!(llm_enrichment_allowed(&cfg));
+        cfg.provider = OcrBackend::LlamaParse;
+        assert!(!llm_enrichment_allowed(&cfg));
     }
 }

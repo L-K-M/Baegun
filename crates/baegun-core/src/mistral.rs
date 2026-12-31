@@ -4,6 +4,7 @@ use crate::models::{
     BookMetadata, ConvertConfig, MistralOcrResponse, RemoteCleanup, RemoteCleanupStatus,
 };
 use crate::pages::PageSelection;
+use crate::provider::OcrOutcome;
 use crate::remote;
 use crate::service::{self, RequestKind};
 use reqwest::blocking::{multipart, Client};
@@ -21,12 +22,6 @@ const UPLOAD_EXPIRY_HOURS: &str = "1";
 const UPLOAD_VISIBILITY: &str = "user";
 const DELETE_MAX_ATTEMPTS: u32 = 3;
 const PENDING_RETRIES_PER_RUN: usize = 5;
-
-pub(crate) struct OcrOutcome {
-    pub payload: MistralOcrResponse,
-    pub cleanup: RemoteCleanup,
-    pub warnings: Vec<String>,
-}
 
 #[derive(Debug, Deserialize)]
 struct UploadFileResponse {
@@ -46,6 +41,20 @@ struct ChatChoice {
 #[derive(Debug, Deserialize)]
 struct ChatMessage {
     content: String,
+}
+
+pub(crate) struct MistralProvider;
+
+impl crate::provider::OcrProvider for MistralProvider {
+    fn run(
+        &self,
+        cfg: &ConvertConfig,
+        pdf_bytes: &[u8],
+        source_filename: &str,
+        cancel: &CancelToken,
+    ) -> Result<OcrOutcome> {
+        run_mistral_ocr_with_cancel(cfg, pdf_bytes, source_filename, cancel)
+    }
 }
 
 pub(crate) fn run_mistral_ocr_with_cancel(
@@ -123,7 +132,7 @@ pub(crate) fn run_mistral_ocr_with_cancel(
     }
 }
 
-fn append_cleanup_messages(mut error: BaegunError, messages: &[String]) -> BaegunError {
+pub(crate) fn append_cleanup_messages(mut error: BaegunError, messages: &[String]) -> BaegunError {
     if !messages.is_empty() {
         for message in messages {
             error.message.push('\n');

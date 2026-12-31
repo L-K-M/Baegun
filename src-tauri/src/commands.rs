@@ -1,6 +1,6 @@
 use baegun_core::{
     convert_to_epub_with_progress_and_cancel, estimate_ocr_cost_usd, estimate_pdf_page_count,
-    CancelToken, ConvertConfig, ConvertProgress, ConvertStage, ErrorKind, TableFormat,
+    CancelToken, ConvertConfig, ConvertProgress, ConvertStage, ErrorKind, OcrBackend, TableFormat,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -499,6 +499,7 @@ fn build_convert_config(
         input_pdf: input_path,
         output_epub: output_path,
         api_key,
+        provider: OcrBackend::Mistral,
         model: request
             .model
             .unwrap_or_else(|| String::from("mistral-ocr-latest")),
@@ -712,6 +713,7 @@ mod tests {
     fn test_cache_key(pdf_bytes: &[u8]) -> String {
         let mut hasher = Sha256::new();
         hasher.update(pdf_bytes);
+        hasher.update(b"mistral");
         hasher.update(b"mistral-ocr-latest");
         hasher.update(b"html");
         hasher.update(b"1");

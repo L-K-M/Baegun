@@ -17,7 +17,7 @@ No Python runtime or Tk GUI remains in the main architecture.
 
 ## Notes
 
-- PDF content is uploaded to Mistral OCR when cache is missed, except PDF comic mode when every page is one upright full-page embedded JPEG (`DCTDecode`) or 8-bit RGB/gray `FlateDecode` image with nothing else visible on it (only white or covered painting before the image; no visible text, paths, shading, inline images, other images or form XObjects after it; no masks, non-identity `Decode` array, rotation or visible annotation appearance), which is converted locally without upload, cache, or API key.
+- PDF content is uploaded to the configured OCR provider (Mistral OCR by default; LlamaParse when selected with `--provider llamaparse`) when cache is missed, except PDF comic mode when every page is one upright full-page embedded JPEG (`DCTDecode`) or 8-bit RGB/gray `FlateDecode` image with nothing else visible on it (only white or covered painting before the image; no visible text, paths, shading, inline images, other images or form XObjects after it; no masks, non-identity `Decode` array, rotation or visible annotation appearance), which is converted locally without upload, cache, or API key.
 - CBZ content is converted locally without Mistral, OCR, extraction, or cache use.
 - OCR payloads are cached under `.baegun-cache` by default in a private directory with atomic writes, no default size limit (optional `BAEGUN_CACHE_MAX_BYTES` with eviction warnings), and `baegun cache stats|list|clear` management; corrupt entries are misses and left in place, and a failed cache write is a warning after paid OCR.
 - A scene break written as three star-only lines is normalized to a thematic break instead of three empty list items.
@@ -28,7 +28,7 @@ No Python runtime or Tk GUI remains in the main architecture.
 - Rendered chapter fragments and table HTML pass through an HTML5 parser and an explicit XHTML allowlist; scripts, forms, remote images, unsafe URLs and XML-invalid characters are removed instead of regex-repaired. Keep allowed inline MathML through Markdown processing, declare it per chapter in the EPUB manifest and preserve list items at the nesting limit.
 - CBZ archives above 32 MiB of declared page data spool validated page bytes to a temporary file and stream them into the EPUB instead of retaining all pages in memory.
 - Use `--no-cache` for sensitive documents.
-- Uploaded OCR files request owner-only visibility and, unless `--keep-remote-file` is set, a one-hour expiry. Deletion confirmation is checked, failures are reported as warnings, and pending file IDs are retried on a later online conversion.
+- Mistral uploads request owner-only visibility and a one-hour expiry. Uploaded files and parse jobs for every OCR provider are deleted after the OCR result unless `--keep-remote-file` is set; deletion confirmation is checked, failures are reported as warnings, and pending upload/job IDs are retried on a later online conversion.
 - Input and output paths that identify the same filesystem file are rejected before cache or network work, before temporary-file creation, and immediately before publication, including noncanonical, symlink, and hard-link aliases where supported.
 - EPUB output is staged in a securely created temporary file in the destination directory, optionally validated there, and atomically replaces the destination only after success on supported Unix and Windows platforms.
 - Metadata and XHTML text passed through escaping is filtered of XML 1.0-invalid code points, whatever its source.
@@ -47,7 +47,7 @@ No Python runtime or Tk GUI remains in the main architecture.
 - Desktop validation resolves `epubcheck` from `PATH`, bundled resources, common Homebrew/MacPorts locations, or `EPUBCHECK_BIN`; requests cannot supply an executable path.
 - Desktop conversion requests cannot choose cache/debug directories or keep uploaded files; cache stays in the app cache directory, a request can pass `no_cache: true` to skip reading/writing it, no debug files are written, and uploads are always deleted.
 - Desktop requests validate source/output paths in Rust: absolute existing PDF/CBZ input, absolute `.epub` output named after the input (optional `-N` collision suffix) directly inside an existing directory, and never an existing directory target.
-- The metadata enrichment step sends OCR text to Mistral chat completions whenever title, author, publisher, language, description or subjects are still missing; its result is cached as `<key>.metadata.json`. There is no separate switch for this request.
+- The metadata enrichment step sends OCR text to Mistral chat completions when the OCR provider is Mistral and title, author, publisher, language, description or subjects are still missing; its result is cached as `<key>.metadata.json`. There is no separate switch for this request. Other OCR providers never send their keys to Mistral; LlamaParse conversions use explicit, PDF-embedded, and cover/title-page metadata.
 - At start the desktop app asks GitHub for the latest release, at most once a day, and shows the update notice when it is newer. It installs nothing.
 
 ## Quality Gates
@@ -64,7 +64,7 @@ If you commit from IntelliJ, keep **Run Git hooks** enabled in the commit dialog
 ## Architecture
 
 ```text
-PDF -> Mistral OCR -> normalization -> chapter split -> reflowable EPUB
+PDF -> Mistral OCR (or LlamaParse on the CLI) -> normalization -> chapter split -> reflowable EPUB
 CBZ -> safe local ZIP adapter -> ordered image pages -> fixed-layout EPUB
 ```
 
@@ -82,7 +82,7 @@ src-tauri/       Tauri host + Rust command bridge
 
 ```text
 PDF
- -> Mistral OCR (files upload + OCR endpoint)
+ -> OCR provider (Mistral files upload + OCR endpoint by default, or LlamaCloud Parsing v2 on the CLI)
  -> normalization (headers/footers, placeholders, images, tables, page-boundary stitching)
  -> chapter segmentation (H1 boundaries)
  -> markdown -> HTML -> XHTML
@@ -132,6 +132,7 @@ Main entry point:
 Important types:
 
 - `ConvertConfig`
+- `OcrBackend`
 - `ConvertProgress`
 - `ConvertStage`
 - `TableFormat`
@@ -142,7 +143,9 @@ Important types:
 
 Key modules:
 
+- `provider.rs`: `OcrProvider` trait and backend selection
 - `mistral.rs`: file upload + OCR request + metadata chat request + retry + cleanup
+- `llamaparse.rs`: LlamaCloud Parsing v2 upload, polling, markdown/image mapping, job cleanup, and pending-deletion retry
 - `metadata.rs`: PDF metadata extraction (byte-level UTF-16/UTF-8/PDFDocEncoding Info strings, balanced literal parentheses, XML-safe filtering) + imprint ISBN/year parsing + metadata merge + optional LLM enrichment
 - `epub.rs`: OPF metadata including title parts, creators and sort names, date, ISBN identifiers; packaging (zip + `content.opf` + `nav.xhtml`)
 - `sanitize.rs`: HTML5 parser and XHTML allowlist sanitizer
@@ -169,8 +172,9 @@ Notable options:
 - `-o, --output`
 - `-o, --output-dir` (batch)
 - `--recursive` (batch)
-- `--api-key` (fallback `MISTRAL_API_KEY`)
-- `--model` (default `mistral-ocr-latest`)
+- `--api-key` (fallback `MISTRAL_API_KEY` or `LLAMA_CLOUD_API_KEY` depending on `--provider`)
+- `--provider mistral|llamaparse` (CLI-only OCR backend; default `mistral`; the desktop window uses Mistral)
+- `--model` (Mistral OCR model, default `mistral-ocr-latest`)
 - `--language` (optional BCP-47 tag; empty means detect from the book, falling back to `en`; an explicit tag such as `en` always wins)
 - `--title`, `--author`, `--publisher` (explicit metadata overrides)
 - `--pages RANGE` (PDF-only 1-based page selection, e.g. `1-10` or `1,3,5-7`; included in cache key)
@@ -299,7 +303,7 @@ Package through the shared atomic-output seam rather than opening the final dest
 ## Operational Notes
 
 - Keep core conversion behavior deterministic.
-- Keep cache key tied to PDF bytes + OCR-relevant options + pipeline version.
+- Keep cache key tied to PDF bytes + OCR provider + OCR-relevant options + pipeline version.
 - Keep frontend and CLI behavior aligned for the same config.
 - Keep Tauri command payloads serializable and stable.
 - Keep source/destination identity checks and atomic publication format-neutral so additional conversion inputs can reuse them.

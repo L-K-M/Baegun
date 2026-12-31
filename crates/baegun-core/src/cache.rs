@@ -71,6 +71,7 @@ struct CacheFile {
 pub fn compute_cache_key(cfg: &ConvertConfig, pdf_bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(pdf_bytes);
+    hasher.update(cfg.provider.as_str().as_bytes());
     hasher.update(cfg.model.as_bytes());
     hasher.update(cfg.table_format.as_str().as_bytes());
     hasher.update(if cfg.extract_header { b"1" } else { b"0" });
@@ -507,6 +508,7 @@ mod tests {
             input_pdf: PathBuf::from("in.pdf"),
             output_epub: PathBuf::from("out.epub"),
             api_key: None,
+            provider: crate::models::OcrBackend::Mistral,
             model: "mistral-ocr-latest".to_string(),
             pages: None,
             title: None,
@@ -870,5 +872,18 @@ mod tests {
         assert!(!root.exists());
 
         let _ = fs::remove_dir_all(root.parent().unwrap());
+    }
+    #[test]
+    fn provider_changes_cache_key() {
+        let dir = std::env::temp_dir().join("baegun-provider-cache-key");
+        let mut mistral = config_with_cache(dir.clone(), false);
+        let mut llama = mistral.clone();
+        llama.provider = crate::models::OcrBackend::LlamaParse;
+        mistral.provider = crate::models::OcrBackend::Mistral;
+        let pdf = b"%PDF-1.4 sample";
+        assert_ne!(
+            compute_cache_key(&mistral, pdf),
+            compute_cache_key(&llama, pdf)
+        );
     }
 }

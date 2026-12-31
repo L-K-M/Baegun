@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The command line can select `--provider llamaparse` to convert PDFs with LlamaCloud Parsing v2 using `LLAMA_CLOUD_API_KEY`; jobs are deleted afterwards, deletion failures are retried, page ranges and embedded images are supported, and Mistral-only metadata enrichment is skipped so the LlamaParse key is never sent to Mistral.
 - PDF comic mode converts scanned PDFs with one full-page JPEG or Flate RGB/gray image per page locally without uploading or needing an API key; other comic PDFs use OCR comic mode, keeping text pages and choosing each page's largest image.
 - OCR normalization joins running text and continued tables across page boundaries, keeps verse/address lines apart, turns three-star scene breaks into thematic breaks, adds figure/table captions and caption-based image alt text, adds linked EPUB footnotes, renders scripts and MathML formulas, and emits page-break markers with a page list and accessibility metadata.
 - EPUB packaging splits subtitles, creators with sort names, publication dates and ISBNs, uses a reader-friendly RTL-aware stylesheet with spreads for dual-page comic images, avoids duplicate cover pages, nests TOC subheadings and comic folders, and sanitizes chapter HTML with an HTML5 parser and XHTML allowlist.
