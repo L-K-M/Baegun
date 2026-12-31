@@ -1,10 +1,12 @@
 use crate::errors::{BaegunError, Result};
+use crate::models::OcrBackend;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use tempfile::Builder;
 
 const PENDING_FILE_NAME: &str = "pending-remote-cleanup.json";
+const PENDING_LLAMAPARSE_FILE_NAME: &str = "pending-llamaparse-cleanup.json";
 const MAX_PENDING_IDS: usize = 100;
 const MAX_PENDING_FILE_BYTES: u64 = 256 * 1024;
 
@@ -12,7 +14,11 @@ const MAX_PENDING_FILE_BYTES: u64 = 256 * 1024;
 /// Stored in the cache directory with owner-only permissions so a later run can try
 /// again after a transient failure or a crash.
 pub(crate) fn load_pending_cleanup(cache_dir: &Path) -> Vec<String> {
-    let path = pending_file_path(cache_dir);
+    load_pending_cleanup_for(OcrBackend::Mistral, cache_dir)
+}
+
+pub(crate) fn load_pending_cleanup_for(backend: OcrBackend, cache_dir: &Path) -> Vec<String> {
+    let path = pending_file_path(backend, cache_dir);
     let metadata = match fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
         Err(_) => return Vec::new(),
@@ -42,7 +48,15 @@ pub(crate) fn load_pending_cleanup(cache_dir: &Path) -> Vec<String> {
 }
 
 pub(crate) fn save_pending_cleanup(cache_dir: &Path, ids: &[String]) -> Result<()> {
-    let path = pending_file_path(cache_dir);
+    save_pending_cleanup_for(OcrBackend::Mistral, cache_dir, ids)
+}
+
+pub(crate) fn save_pending_cleanup_for(
+    backend: OcrBackend,
+    cache_dir: &Path,
+    ids: &[String],
+) -> Result<()> {
+    let path = pending_file_path(backend, cache_dir);
     let valid = ids
         .iter()
         .filter(|id| is_valid_remote_file_id(id))
@@ -105,16 +119,24 @@ pub(crate) fn save_pending_cleanup(cache_dir: &Path, ids: &[String]) -> Result<(
 }
 
 pub(crate) fn record_pending_cleanup(cache_dir: &Path, file_id: &str) -> Result<()> {
+    record_pending_cleanup_for(OcrBackend::Mistral, cache_dir, file_id)
+}
+
+pub(crate) fn record_pending_cleanup_for(
+    backend: OcrBackend,
+    cache_dir: &Path,
+    file_id: &str,
+) -> Result<()> {
     if !is_valid_remote_file_id(file_id) {
         return Err(BaegunError::api(
             "The online service returned an invalid file identifier.",
         ));
     }
-    let mut ids = load_pending_cleanup(cache_dir);
+    let mut ids = load_pending_cleanup_for(backend, cache_dir);
     if !ids.iter().any(|existing| existing == file_id) {
         ids.push(file_id.to_owned());
     }
-    save_pending_cleanup(cache_dir, &ids)
+    save_pending_cleanup_for(backend, cache_dir, &ids)
 }
 
 /// The service returns opaque identifiers. Restrict them to characters safe to put in
@@ -127,8 +149,12 @@ pub(crate) fn is_valid_remote_file_id(file_id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
-fn pending_file_path(cache_dir: &Path) -> PathBuf {
-    cache_dir.join(PENDING_FILE_NAME)
+fn pending_file_path(backend: OcrBackend, cache_dir: &Path) -> PathBuf {
+    let name = match backend {
+        OcrBackend::Mistral => PENDING_FILE_NAME,
+        OcrBackend::LlamaParse => PENDING_LLAMAPARSE_FILE_NAME,
+    };
+    cache_dir.join(name)
 }
 
 #[cfg(unix)]
@@ -152,8 +178,10 @@ fn tighten_directory_permissions(_path: &Path) {}
 #[cfg(test)]
 mod tests {
     use super::{
-        is_valid_remote_file_id, load_pending_cleanup, record_pending_cleanup, save_pending_cleanup,
+        is_valid_remote_file_id, load_pending_cleanup, load_pending_cleanup_for,
+        record_pending_cleanup, record_pending_cleanup_for, save_pending_cleanup,
     };
+    use crate::models::OcrBackend;
     use std::fs;
     use std::path::PathBuf;
 
@@ -223,6 +251,20 @@ mod tests {
 
         fs::write(dir.join("pending-remote-cleanup.json"), b"{broken").unwrap();
         assert!(load_pending_cleanup(&dir).is_empty());
+
+        let _ = fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn pending_cleanup_files_are_separate_per_provider() {
+        let dir = temp_cache_dir("providers");
+        record_pending_cleanup(&dir, "mistral-file").unwrap();
+        record_pending_cleanup_for(OcrBackend::LlamaParse, &dir, "llama-job").unwrap();
+
+        assert_eq!(load_pending_cleanup(&dir), vec!["mistral-file".to_string()]);
+        assert_eq!(
+            load_pending_cleanup_for(OcrBackend::LlamaParse, &dir),
+            vec!["llama-job".to_string()]
+        );
 
         let _ = fs::remove_dir_all(dir);
     }

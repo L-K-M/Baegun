@@ -57,10 +57,6 @@ impl PlannedBook {
                 };
                 report.estimated_ocr_pages = Some(ocr_pages);
             }
-            if self.needs_api_key {
-                report.message =
-                    Some("Needs MISTRAL_API_KEY or --api-key for uncached PDFs".to_string());
-            }
         }
         if let Some(error) = &self.error {
             report.error_kind = Some(crate::report::error_kind_name(error.kind));

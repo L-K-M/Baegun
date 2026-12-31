@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -43,11 +44,68 @@ impl FromStr for TableFormat {
     }
 }
 
+/// Selects which OCR backend produces the PDF document payload.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum OcrBackend {
+    /// Mistral hosted OCR API (`POST /v1/ocr`).
+    #[default]
+    Mistral,
+    /// LlamaCloud Parsing API (`POST /api/v2/parse/upload`).
+    LlamaParse,
+}
+
+impl OcrBackend {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Mistral => "mistral",
+            Self::LlamaParse => "llamaparse",
+        }
+    }
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Mistral => "Mistral",
+            Self::LlamaParse => "LlamaParse",
+        }
+    }
+
+    /// Environment variable consulted for this backend's API key when `--api-key`
+    /// is not passed explicitly.
+    pub const fn api_key_env(self) -> &'static str {
+        match self {
+            Self::Mistral => "MISTRAL_API_KEY",
+            Self::LlamaParse => "LLAMA_CLOUD_API_KEY",
+        }
+    }
+}
+
+impl fmt::Display for OcrBackend {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for OcrBackend {
+    type Err = String;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "mistral" => Ok(Self::Mistral),
+            "llamaparse" | "llama-parse" | "llama_parse" => Ok(Self::LlamaParse),
+            other => Err(format!(
+                "Unsupported OCR provider '{other}'. Expected one of: mistral, llamaparse"
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConvertConfig {
     pub input_pdf: PathBuf,
     pub output_epub: PathBuf,
     pub api_key: Option<String>,
+    pub provider: OcrBackend,
     pub model: String,
     pub pages: Option<String>,
     pub title: Option<String>,

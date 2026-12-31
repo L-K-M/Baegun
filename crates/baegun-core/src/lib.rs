@@ -8,6 +8,7 @@ mod errors;
 mod inspect;
 mod language;
 mod line_layout;
+mod llamaparse;
 mod math;
 mod metadata;
 mod mistral;
@@ -18,6 +19,7 @@ mod output;
 mod page_text;
 mod pages;
 mod pdf_comic;
+mod provider;
 mod remote;
 mod sanitize;
 mod service;
@@ -32,8 +34,8 @@ pub use errors::{BaegunError, ErrorKind, Result};
 pub use inspect::{probe_pdf_ocr_plan, OcrPlanProbe};
 pub use models::{
     BookMetadata, ConvertConfig, ConvertProgress, ConvertStage, ConvertSummary, MistralOcrResponse,
-    OcrImage, OcrPage, OcrTable, PageProgressionDirection, RemoteCleanup, RemoteCleanupStatus,
-    SourceFormat, TableFormat, ValidationResult,
+    OcrBackend, OcrImage, OcrPage, OcrTable, PageProgressionDirection, RemoteCleanup,
+    RemoteCleanupStatus, SourceFormat, TableFormat, ValidationResult,
 };
 pub use pages::{
     estimate_ocr_cost_usd, estimate_pdf_page_count, PageSelection,
@@ -330,41 +332,46 @@ where
 
     let mut warnings = Vec::new();
     let cache_key = cache::compute_cache_key(cfg, &pdf_bytes);
-    let (ocr_payload, cache_hit, remote_cleanup, mut warnings) =
-        if let Some(cached) = cache::load_cached_ocr(cfg, &cache_key)? {
-            emit_progress(
-                &mut on_progress,
-                ConvertStage::Ocr,
-                2,
-                total_steps,
-                "Using cached OCR payload",
-                Some(true),
-            );
-            (cached, true, RemoteCleanup::default(), Vec::new())
-        } else {
-            let source_filename = cfg
-                .input_pdf
-                .file_name()
-                .and_then(|value| value.to_str())
-                .unwrap_or("document.pdf");
+    let (ocr_payload, cache_hit, remote_cleanup, mut warnings) = if let Some(cached) =
+        cache::load_cached_ocr(cfg, &cache_key)?
+    {
+        emit_progress(
+            &mut on_progress,
+            ConvertStage::Ocr,
+            2,
+            total_steps,
+            "Using cached OCR payload",
+            Some(true),
+        );
+        (cached, true, RemoteCleanup::default(), Vec::new())
+    } else {
+        let source_filename = cfg
+            .input_pdf
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("document.pdf");
 
-            emit_progress(
-                &mut on_progress,
-                ConvertStage::Ocr,
-                2,
-                total_steps,
-                "Uploading PDF and running Mistral OCR",
-                Some(false),
-            );
-
-            cancel::check_cancel(cancel)?;
-            let outcome =
-                mistral::run_mistral_ocr_with_cancel(cfg, &pdf_bytes, source_filename, cancel)?;
-            store_fresh_ocr_cache(cfg, &cache_key, &outcome.payload, &mut warnings);
-            warnings.extend(outcome.warnings);
-            cancel::check_cancel(cancel)?;
-            (outcome.payload, false, outcome.cleanup, warnings)
+        let ocr_message = match cfg.provider {
+            OcrBackend::Mistral => "Uploading PDF and running Mistral OCR",
+            OcrBackend::LlamaParse => "Uploading PDF and running LlamaParse OCR",
         };
+        emit_progress(
+            &mut on_progress,
+            ConvertStage::Ocr,
+            2,
+            total_steps,
+            ocr_message,
+            Some(false),
+        );
+
+        cancel::check_cancel(cancel)?;
+        let outcome =
+            provider::provider_for(cfg.provider).run(cfg, &pdf_bytes, source_filename, cancel)?;
+        store_fresh_ocr_cache(cfg, &cache_key, &outcome.payload, &mut warnings);
+        warnings.extend(outcome.warnings);
+        cancel::check_cancel(cancel)?;
+        (outcome.payload, false, outcome.cleanup, warnings)
+    };
     cancel::check_cancel(cancel)?;
 
     if let Some(debug_dir) = &cfg.debug_dir {
@@ -649,6 +656,7 @@ mod tests {
             input_pdf: PathBuf::from("in.pdf"),
             output_epub: PathBuf::from("out.epub"),
             api_key: None,
+            provider: crate::models::OcrBackend::Mistral,
             model: "mistral-ocr-latest".to_string(),
             pages: None,
             title: None,

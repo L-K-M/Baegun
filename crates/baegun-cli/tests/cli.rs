@@ -9,6 +9,7 @@ use zip::{CompressionMethod, ZipWriter};
 fn baegun() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_baegun"));
     command.env_remove("MISTRAL_API_KEY");
+    command.env_remove("LLAMA_CLOUD_API_KEY");
     command
 }
 
@@ -534,4 +535,57 @@ fn disabled_cache_counts_every_page_in_json_plan() {
         assert_eq!(row["estimated_ocr_pages"], 2, "{row}");
     }
     assert!(!root.join("out").exists());
+}
+
+#[test]
+fn llamaparse_provider_uses_its_own_key_in_plan() {
+    let workspace = tempfile::tempdir().expect("temp dir should be created");
+    let root = workspace.path();
+    fs::create_dir_all(root.join("shelf")).expect("shelf dir should be created");
+    fs::write(root.join("shelf/book.pdf"), b"%PDF-1.4\n% fixture\n")
+        .expect("PDF fixture should be written");
+
+    let output = run_in(
+        root,
+        &[
+            "convert-batch",
+            "shelf",
+            "-o",
+            "out",
+            "--cache-dir",
+            "cache",
+            "--provider",
+            "llamaparse",
+            "--dry-run",
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("needs API key"),
+        "{}",
+        stdout(&output)
+    );
+
+    let output = baegun()
+        .current_dir(root)
+        .env("LLAMA_CLOUD_API_KEY", "llama-key")
+        .args([
+            "convert-batch",
+            "shelf",
+            "-o",
+            "out",
+            "--cache-dir",
+            "cache",
+            "--provider",
+            "llamaparse",
+            "--dry-run",
+        ])
+        .output()
+        .expect("baegun should run");
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        !stdout(&output).contains("needs API key"),
+        "{}",
+        stdout(&output)
+    );
 }
