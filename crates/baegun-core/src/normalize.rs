@@ -58,6 +58,7 @@ pub fn normalize_to_rendered_book(
         }
     }
 
+    let mut page_markdown = merge_continued_tables_across_pages(page_markdown);
     let mut notes = FootnoteStore::new();
     notes.extract_from_pages(&mut page_markdown);
     notes.tokenize_references(&mut page_markdown);
@@ -423,6 +424,191 @@ fn page_break_marker(position: usize, label: &str) -> String {
 fn is_page_break_marker_line(line: &str) -> bool {
     line.trim_start()
         .starts_with("<span epub:type=\"pagebreak\"")
+}
+
+const PAGEBREAK_MARKER_PATTERN: &str =
+    r#"(?is)<span\b[^>]*\bepub:type="pagebreak"[^>]*>(?:\s*</span>)?"#;
+
+/// Joins a table that ends one page with a table that begins the next page.
+/// Rows in the second table are data, so only repeated leading header rows are
+/// dropped; identical data rows are never removed.
+fn merge_continued_tables_across_pages(mut pages: Vec<String>) -> Vec<String> {
+    let Ok(table_re) = Regex::new(r"(?is)<table(?:\s[^>]*)?>.*?</table>") else {
+        return pages;
+    };
+    let Ok(marker_re) = Regex::new(PAGEBREAK_MARKER_PATTERN) else {
+        return pages;
+    };
+
+    let mut index = 0_usize;
+    while index + 1 < pages.len() {
+        let Some((first_start, first_end)) =
+            trailing_table_range(&pages[index], &table_re, &marker_re)
+        else {
+            index += 1;
+            continue;
+        };
+        let Some((second_start, second_end)) =
+            leading_table_range(&pages[index + 1], &table_re, &marker_re)
+        else {
+            index += 1;
+            continue;
+        };
+        let Some(merged) = merge_table_html(
+            &pages[index][first_start..first_end],
+            &pages[index + 1][second_start..second_end],
+        ) else {
+            index += 1;
+            continue;
+        };
+
+        let prefix = pages[index][..first_start].to_owned();
+        let suffix = pages[index][first_end..].to_owned();
+        let next_remaining = format!(
+            "{}{}",
+            &pages[index + 1][..second_start],
+            &pages[index + 1][second_end..]
+        );
+
+        if only_markers_and_whitespace(&next_remaining, &marker_re) {
+            // The next page held only the continued table and its page marker(s).
+            // Move any markers before the merged table and drop the now-empty page
+            // so a table continuing over several pages can keep joining.
+            let markers = next_remaining.trim();
+            let mut combined = String::with_capacity(prefix.len() + merged.len() + suffix.len());
+            combined.push_str(&prefix);
+            if !markers.is_empty() {
+                if !combined.is_empty() && !combined.ends_with('\n') {
+                    combined.push_str("\n\n");
+                } else if combined.ends_with('\n') && !combined.ends_with("\n\n") {
+                    combined.push('\n');
+                }
+                combined.push_str(markers);
+                combined.push_str("\n\n");
+            }
+            combined.push_str(&merged);
+            combined.push_str(&suffix);
+            pages[index] = combined;
+            pages.remove(index + 1);
+        } else {
+            pages[index] = format!("{prefix}{merged}{suffix}");
+            pages[index + 1] = next_remaining;
+            index += 1;
+        }
+    }
+
+    pages
+}
+
+fn trailing_table_range(page: &str, table_re: &Regex, marker_re: &Regex) -> Option<(usize, usize)> {
+    let last = table_re.find_iter(page).last()?;
+    only_markers_and_whitespace(&page[last.end()..], marker_re)
+        .then_some((last.start(), last.end()))
+}
+
+fn leading_table_range(page: &str, table_re: &Regex, marker_re: &Regex) -> Option<(usize, usize)> {
+    let start = marker_and_whitespace_prefix_len(page, marker_re);
+    let table = table_re.find(&page[start..])?;
+    (table.start() == 0).then_some((start, start + table.end()))
+}
+
+fn only_markers_and_whitespace(text: &str, marker_re: &Regex) -> bool {
+    marker_and_whitespace_prefix_len(text, marker_re) == text.len()
+}
+
+fn marker_and_whitespace_prefix_len(text: &str, marker_re: &Regex) -> usize {
+    let mut position = 0_usize;
+    loop {
+        let rest = &text[position..];
+        let trimmed = rest.trim_start();
+        position += rest.len() - trimmed.len();
+        let Some(marker) = marker_re.find(trimmed) else {
+            break;
+        };
+        if marker.start() != 0 {
+            break;
+        }
+        position += marker.end();
+    }
+    position
+}
+
+fn merge_table_html(first: &str, second: &str) -> Option<String> {
+    let first_rows = table_rows(first);
+    let second_rows = table_rows(second);
+    if first_rows.is_empty() || second_rows.is_empty() {
+        return None;
+    }
+
+    let first_header_rows = leading_th_only_row_count(&first_rows);
+    let dropped_rows = if first_header_rows > 0 {
+        let second_header_rows = leading_th_only_row_count(&second_rows);
+        if second_header_rows != first_header_rows
+            || !normalized_rows_equal(
+                &first_rows[..first_header_rows],
+                &second_rows[..second_header_rows],
+            )
+        {
+            return None;
+        }
+        second_header_rows
+    } else {
+        // A table without a <th> header row keeps the previous behaviour:
+        // it joins only when its first row matches the previous table's first row.
+        if normalize_table_row(&first_rows[0]) != normalize_table_row(&second_rows[0]) {
+            return None;
+        }
+        1
+    };
+
+    let extra_rows = &second_rows[dropped_rows..];
+    if extra_rows.is_empty() {
+        return Some(first.to_owned());
+    }
+
+    let lower = first.to_ascii_lowercase();
+    let insert_at = lower.rfind("</tbody").or_else(|| lower.rfind("</table"))?;
+    let mut merged = String::with_capacity(first.len() + second.len());
+    merged.push_str(&first[..insert_at]);
+    for row in extra_rows {
+        merged.push_str(row);
+    }
+    merged.push_str(&first[insert_at..]);
+    Some(merged)
+}
+
+fn leading_th_only_row_count(rows: &[String]) -> usize {
+    rows.iter().take_while(|row| is_th_only_row(row)).count()
+}
+
+fn is_th_only_row(row: &str) -> bool {
+    let lower = row.to_ascii_lowercase();
+    lower.contains("<th") && !lower.contains("<td")
+}
+
+fn normalized_rows_equal(first: &[String], second: &[String]) -> bool {
+    first.len() == second.len()
+        && first
+            .iter()
+            .zip(second)
+            .all(|(left, right)| normalize_table_row(left) == normalize_table_row(right))
+}
+
+fn table_rows(table: &str) -> Vec<String> {
+    let Ok(row_re) = Regex::new(r"(?is)<tr(?:\s[^>]*)?>.*?</tr>") else {
+        return Vec::new();
+    };
+    row_re
+        .find_iter(table)
+        .map(|row| row.as_str().to_owned())
+        .collect()
+}
+
+fn normalize_table_row(row: &str) -> String {
+    row.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 fn strip_header_footer(mut markdown: String, header: Option<&str>, footer: Option<&str>) -> String {
@@ -1562,6 +1748,7 @@ mod tests {
         render_markdown_to_html, replace_image_placeholders, replace_table_placeholders,
         replace_table_reference, resolve_comic_page_image_path, split_into_chapters,
         wrap_xhtml_document,
+        merge_continued_tables_across_pages,
     };
     use crate::models::{OcrImage, OcrPage, OcrTable, TableFormat};
     use serde_json::json;
@@ -1876,6 +2063,158 @@ mod tests {
         assert!(is_simple_page_label("iv"));
         assert!(!is_simple_page_label("Seite 2 von 5"));
         assert!(!is_simple_page_label(""));
+    }
+
+    #[test]
+    fn continued_table_appends_following_rows() {
+        let first =
+            "<table><tr><th>Nr.</th><th>Zweck</th></tr><tr><td>1</td><td>A</td></tr></table>";
+        let second = "<table><tr><th>Nr.</th><th>Zweck</th></tr><tr><td>2</td><td>B</td></tr><tr><td><b>Summe</b></td><td>3</td></tr></table>";
+        let merged = merge_continued_tables_across_pages(vec![
+            format!("Page one\n\n{first}"),
+            format!("{second}\n\nAfter table"),
+        ]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].matches("<table").count(), 1);
+        assert_eq!(merged[0].matches("<th>Nr.</th>").count(), 1);
+        assert!(merged[0].contains("<tr><td>1</td><td>A</td></tr>"));
+        assert!(merged[0]
+            .contains("<tr><td>2</td><td>B</td></tr><tr><td><b>Summe</b></td><td>3</td></tr>"));
+        assert_eq!(merged[1], "\n\nAfter table");
+    }
+
+    #[test]
+    fn identical_data_rows_are_not_removed() {
+        let first = "<table><tr><th>Day</th><th>Item</th><th>Amount</th></tr><tr><td>Mon</td><td>Tea</td><td>2.80</td></tr><tr><td>Tue</td><td>Coffee</td><td>3.50</td></tr></table>";
+        let second = "<table><tr><th>Day</th><th>Item</th><th>Amount</th></tr><tr><td>Tue</td><td>Coffee</td><td>3.50</td></tr><tr><td>Wed</td><td>Coffee</td><td>3.50</td></tr></table>";
+        let merged = merge_continued_tables_across_pages(vec![
+            format!("# Expenses\n\n{first}"),
+            format!("{second}\n\nTwo coffees on Tuesday."),
+        ]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].matches("<table").count(), 1);
+        assert_eq!(merged[0].matches("<th>Day</th>").count(), 1);
+        assert_eq!(
+            merged[0]
+                .matches("<tr><td>Tue</td><td>Coffee</td><td>3.50</td></tr>")
+                .count(),
+            2
+        );
+        assert_eq!(merged[0].matches("<tr><td>Mon</td>").count(), 1);
+        assert_eq!(merged[0].matches("<tr><td>Wed</td>").count(), 1);
+        assert!(merged[1].contains("Two coffees on Tuesday."));
+    }
+
+    #[test]
+    fn equal_tables_on_one_page_stay_separate() {
+        let empty =
+            "<table><tr><th>Name</th><th>Points</th></tr><tr><td></td><td></td></tr></table>";
+        let page = format!("## Two forms on one page\n\n{empty}\n\n{empty}\n\nEnd.");
+        let merged = merge_continued_tables_across_pages(vec![page.clone()]);
+        assert_eq!(merged, vec![page]);
+        assert_eq!(merged[0].matches("<table").count(), 2);
+    }
+
+    #[test]
+    fn only_last_table_and_next_first_table_join() {
+        let table = "<table><tr><th>A</th></tr><tr><td>1</td></tr></table>";
+        let continuation = "<table><tr><th>A</th></tr><tr><td>2</td></tr></table>";
+        let before_text = merge_continued_tables_across_pages(vec![
+            format!("{table}\n\nText after table"),
+            continuation.to_owned(),
+        ]);
+        assert_eq!(
+            before_text
+                .iter()
+                .map(|p| p.matches("<table").count())
+                .sum::<usize>(),
+            2
+        );
+
+        let after_text = merge_continued_tables_across_pages(vec![
+            table.to_owned(),
+            format!("Heading\n\n{continuation}"),
+        ]);
+        assert_eq!(
+            after_text
+                .iter()
+                .map(|p| p.matches("<table").count())
+                .sum::<usize>(),
+            2
+        );
+    }
+
+    #[test]
+    fn multi_row_th_headers_are_dropped_from_the_second_table() {
+        let first_header = "<tr><th rowspan=\"2\">Town</th><th colspan=\"2\">Vehicles</th></tr><tr><th>by hand</th><th>by fence</th></tr>";
+        let first = format!(
+            "<table>{first_header}<tr><td>Pity Me</td><td>870</td><td>866</td></tr></table>"
+        );
+        let second =
+            format!("<table>{first_header}<tr><td>Ugley</td><td>120</td><td>119</td></tr></table>");
+        let merged =
+            merge_continued_tables_across_pages(vec![first, format!("{second}\n\nThe end.")]);
+        assert_eq!(merged[0].matches("<table").count(), 1);
+        assert_eq!(merged[0].matches("<th rowspan=\"2\">Town</th>").count(), 1);
+        assert_eq!(merged[0].matches("<th>by hand</th>").count(), 1);
+        assert_eq!(
+            merged[0].matches("<th colspan=\"2\">Vehicles</th>").count(),
+            1
+        );
+        assert!(merged[0].contains("<td>Pity Me</td><td>870</td><td>866</td></tr><tr><td>Ugley</td><td>120</td><td>119</td></tr></table>"));
+        assert!(merged[1].contains("The end."));
+    }
+
+    #[test]
+    fn tables_without_th_join_only_when_first_rows_match() {
+        let first =
+            "<table><tr><td>Day</td><td>Item</td></tr><tr><td>Mon</td><td>Tea</td></tr></table>";
+        let matching =
+            "<table><tr><td>Day</td><td>Item</td></tr><tr><td>Tue</td><td>Coffee</td></tr></table>";
+        let merged =
+            merge_continued_tables_across_pages(vec![first.to_owned(), matching.to_owned()]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].matches("<table").count(), 1);
+        assert_eq!(merged[0].matches("<td>Day</td>").count(), 1);
+        assert!(
+            merged[0].contains("<td>Mon</td><td>Tea</td></tr><tr><td>Tue</td><td>Coffee</td></tr>")
+        );
+
+        let different =
+            "<table><tr><td>Day</td><td>Amount</td></tr><tr><td>Tue</td><td>3.50</td></tr></table>";
+        let kept =
+            merge_continued_tables_across_pages(vec![first.to_owned(), different.to_owned()]);
+        assert_eq!(
+            kept.iter()
+                .map(|p| p.matches("<table").count())
+                .sum::<usize>(),
+            2
+        );
+    }
+
+    #[test]
+    fn continued_table_keeps_page_markers() {
+        let first = "<table><tr><th>Nr.</th></tr><tr><td>1</td></tr></table>";
+        let second = "<table><tr><th>Nr.</th></tr><tr><td>2</td></tr></table>";
+        let marker = "<span epub:type=\"pagebreak\" role=\"doc-pagebreak\" id=\"page-002\" aria-label=\"2\"></span>";
+        let merged = merge_continued_tables_across_pages(vec![
+            first.to_owned(),
+            format!("{marker}\n\n{second}\n\nText"),
+        ]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].matches("<table").count(), 1);
+        assert!(merged[0].contains("<td>1</td></tr><tr><td>2</td></tr>"));
+        assert_eq!(merged[1].matches(marker).count(), 1);
+        assert!(merged[1].contains("Text"));
+
+        let only_table = merge_continued_tables_across_pages(vec![
+            first.to_owned(),
+            format!("{marker}\n\n{second}"),
+            "<table><tr><th>Nr.</th></tr><tr><td>3</td></tr></table>".to_owned(),
+        ]);
+        assert_eq!(only_table.len(), 1);
+        assert_eq!(only_table[0].matches(marker).count(), 1);
+        assert!(only_table[0].contains("<td>1</td></tr><tr><td>2</td></tr><tr><td>3</td></tr>"));
     }
 
     #[test]
