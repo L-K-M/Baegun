@@ -14,6 +14,7 @@ IMAGES="${RPM_TEST_IMAGES:-quay.io/fedora/fedora:45 registry.opensuse.org/opensu
 (($# >= 1)) || { echo "usage: scripts/test-rpm.sh app.rpm [command...]" >&2; exit 2; }
 RPM="$1"
 shift
+[ -f "$RPM" ] || { echo "test-rpm.sh: not found: $RPM" >&2; exit 1; }
 
 # Runs in the containers, whose images have little more than bash and rpm.
 # shellcheck disable=SC2016
