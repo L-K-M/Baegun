@@ -19,6 +19,7 @@ pub fn run() {
             commands::store_api_key,
             commands::clear_api_key,
             commands::estimate_inputs,
+            commands::list_books,
             commands::get_system_colors,
             commands::open_output_folder,
             updates::check_self_update,
