@@ -91,17 +91,24 @@
   $: sortedJobs = [...jobs].sort((left, right) => compareJobs(left, right, sortColumn, sortDirection));
   $: missingApiKey = apiKey.trim().length === 0;
   $: pendingPdfCount = jobs.filter((job) => job.status === 'pending' && isPdf(job.path)).length;
-  $: pendingPdfNeedsApiKey = missingApiKey && pendingPdfCount > 0;
+  $: blockedPdfCount = missingApiKey ? pendingPdfCount : 0;
+  $: convertiblePendingCount = pendingCount - blockedPdfCount;
   $: missingOutputDir = outputDir.trim().length === 0;
-  $: convertDisabled = converting || pendingCount === 0 || pendingPdfNeedsApiKey || missingOutputDir;
+  $: convertDisabled = converting || convertiblePendingCount === 0 || missingOutputDir;
+  $: convertButtonLabel = blockedPdfCount > 0 && convertiblePendingCount > 0 ? 'Convert CBZ Only' : 'Convert All';
   $: openTargetDisabled = doneCount === 0 || missingOutputDir;
   $: convertDisabledMessage = [
-    pendingPdfNeedsApiKey ? 'Set the API key in Settings for pending PDFs.' : '',
+    blockedPdfCount > 0 && convertiblePendingCount === 0 ? 'Set the Mistral API key in Settings for pending PDFs.' : '',
     missingOutputDir ? 'Choose an output directory first.' : '',
-    !pendingPdfNeedsApiKey && !missingOutputDir && pendingCount === 0 ? 'Add at least one book first.' : ''
+    blockedPdfCount === 0 && !missingOutputDir && pendingCount === 0 ? 'Add at least one book first.' : ''
   ]
     .filter(Boolean)
     .join('\n');
+  $: convertButtonHelp = convertDisabled
+    ? convertDisabledMessage
+    : blockedPdfCount > 0
+      ? `${blockedPdfCount} ${blockedPdfCount === 1 ? 'PDF needs' : 'PDFs need'} a Mistral API key and will stay pending.`
+      : '';
   $: openTargetDisabledMessage = [
     missingOutputDir ? 'Choose an output directory first.' : '',
     !missingOutputDir && doneCount === 0 ? 'Convert at least one book first.' : ''
@@ -395,32 +402,33 @@
       return;
     }
 
-    if (pendingPdfNeedsApiKey) {
-      errorMessage = 'Missing API key. Pending PDFs require a Mistral key; CBZ files do not.';
-      return;
-    }
-
     if (missingOutputDir) {
       errorMessage = 'Missing output directory. Choose a directory for EPUB output.';
       return;
     }
 
     const pending = jobs.filter((job) => job.status === 'pending');
-    if (pending.length === 0) {
-      notifications.add('Queue is empty.', 'info');
+    const runnable = missingApiKey ? pending.filter((job) => !isPdf(job.path)) : pending;
+    if (runnable.length === 0) {
+      if (pending.length === 0) {
+        notifications.add('Queue is empty.', 'info');
+      } else {
+        errorMessage = 'Missing API key. Pending PDFs require a Mistral API key; CBZ files do not.';
+      }
       return;
     }
-    const runJobIds = new Set(pending.map((job) => job.id));
+    const blockedPdfCountAtStart = pending.length - runnable.length;
+    const runJobIds = new Set(runnable.map((job) => job.id));
 
     converting = true;
     cancelRequested = false;
     showProgressModal = true;
     errorMessage = '';
     progressCurrent = 0;
-    progressTotal = pending.length;
+    progressTotal = runnable.length;
     stageStep = 0;
     stageTotal = 0;
-    statusMessage = `Converting ${pending.length} file(s)...`;
+    statusMessage = `Converting ${runnable.length} file(s)...`;
 
     // Seed with outputs already produced in this queue so a re-run cannot
     // silently overwrite them with a same-named book from another folder.
@@ -430,7 +438,7 @@
         .map((job) => (job.outputPath as string).toLowerCase())
     );
 
-    for (const job of pending) {
+    for (const job of runnable) {
       if (cancelRequested) {
         break;
       }
@@ -477,7 +485,8 @@
 
     const canceled = cancelRequested;
     const runJobs = jobs.filter((job) => runJobIds.has(job.id));
-    const pendingRemaining = runJobs.filter((job) => job.status === 'pending').length;
+    const pendingRemaining =
+      runJobs.filter((job) => job.status === 'pending').length + blockedPdfCountAtStart;
     const failures = runJobs.filter((job) => job.status === 'error').length;
     const successes = runJobs.filter((job) => job.status === 'done').length;
 
@@ -494,6 +503,13 @@
     } else if (failures > 0) {
       errorMessage = `${failures} conversion(s) failed.`;
       notifications.add(`${successes} succeeded, ${failures} failed.`, 'error');
+    } else if (blockedPdfCountAtStart > 0) {
+      const cbzDescription = `${successes} CBZ ${successes === 1 ? 'file' : 'files'}`;
+      const pdfDescription = `${blockedPdfCountAtStart} ${blockedPdfCountAtStart === 1 ? 'PDF needs' : 'PDFs need'}`;
+      notifications.add(
+        `Converted ${cbzDescription}. ${pdfDescription} a Mistral API key and ${blockedPdfCountAtStart === 1 ? 'remains' : 'remain'} pending.`,
+        'success'
+      );
     } else {
       notifications.add(`Converted ${successes} file(s).`, 'success');
     }
@@ -699,12 +715,12 @@
                 <Button onclick={openTargetFolder} disabled={openTargetDisabled}>Open Target Folder</Button>
               </span>
             </BalloonHelp>
-            <BalloonHelp message={convertDisabled ? convertDisabledMessage : ''} position="top" delay={250}>
+            <BalloonHelp message={convertButtonHelp} position="top" delay={250}>
               <span>
                 <Button variant="primary" onclick={convertAll} disabled={convertDisabled}>
                   <span class="convert-button-content">
-                    <DownloadIcon alt="Convert" size={14} />
-                    Convert All
+                    <DownloadIcon alt={convertButtonLabel} size={14} />
+                    {convertButtonLabel}
                   </span>
                 </Button>
               </span>
