@@ -51,7 +51,7 @@ pub fn normalize_to_rendered_book(
     notes.extract_from_pages(&mut page_markdown);
     notes.tokenize_references(&mut page_markdown);
 
-    let full_markdown = join_pages(&pages, &mut page_markdown);
+    let full_markdown = normalize_scene_breaks(join_pages(&pages, &mut page_markdown));
     let chapter_drafts = split_into_chapters(&full_markdown);
 
     if chapter_drafts.is_empty() {
@@ -638,6 +638,57 @@ fn collect_chapter_line_boundaries(lines: &[&str]) -> Vec<ChapterBoundary> {
     }
 }
 
+fn normalize_scene_breaks(markdown: String) -> String {
+    let lines = markdown.lines().collect::<Vec<_>>();
+    let mut output = Vec::new();
+    let mut index = 0_usize;
+    while index < lines.len() {
+        if !is_star_break_line(lines[index]) {
+            output.push(lines[index]);
+            index += 1;
+            continue;
+        }
+        let mut cursor = index;
+        let mut star_lines = 0_usize;
+        let mut last_star = index;
+        while cursor < lines.len() {
+            if is_star_break_line(lines[cursor]) {
+                star_lines += 1;
+                last_star = cursor;
+                cursor += 1;
+            } else if lines[cursor].trim().is_empty() {
+                cursor += 1;
+            } else {
+                break;
+            }
+        }
+        if star_lines >= 3 {
+            if !output.is_empty()
+                && !output
+                    .last()
+                    .is_some_and(|line: &&str| line.trim().is_empty())
+            {
+                output.push("");
+            }
+            output.push("---");
+            index = last_star + 1;
+        } else {
+            output.push(lines[index]);
+            index += 1;
+        }
+    }
+    output.join("\n")
+}
+
+fn is_star_break_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    !trimmed.is_empty()
+        && trimmed
+            .chars()
+            .all(|character| character == '*' || character.is_whitespace())
+        && trimmed.chars().any(|character| character == '*')
+}
+
 fn sanitize_heading_title(value: &str) -> String {
     value.trim().trim_matches('#').trim().to_owned()
 }
@@ -916,13 +967,28 @@ fn xml_escape(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_ocr_image_base64, make_xhtml_compatible, render_markdown_to_html,
-        replace_table_placeholders, replace_table_reference, resolve_comic_page_image_path,
+        decode_ocr_image_base64, make_xhtml_compatible, normalize_scene_breaks,
+        render_markdown_to_html, replace_table_placeholders, replace_table_reference,
+        resolve_comic_page_image_path,
         split_into_chapters,
     };
     use crate::models::{OcrPage, OcrTable, TableFormat};
     use serde_json::json;
     use std::collections::HashMap;
+
+    #[test]
+    fn three_star_scene_break_becomes_a_thematic_break() {
+        let normalized = normalize_scene_breaks("Before\n\n*\n\n*\n\n*\n\nAfter".to_string());
+        assert!(normalized.contains("\n---\n"));
+        assert!(!normalized.contains("*\n\n*"));
+        let rendered = render_markdown_to_html(&normalized);
+        assert!(rendered.contains("<hr />"));
+        assert!(!rendered.contains("<li></li>"));
+        assert_eq!(
+            normalize_scene_breaks("Before\n\n*\n\nAfter".to_string()),
+            "Before\n\n*\n\nAfter"
+        );
+    }
 
     #[test]
     fn split_uses_h1_boundaries() {
