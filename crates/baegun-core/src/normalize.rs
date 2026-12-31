@@ -5,6 +5,7 @@ use crate::models::{
     BookMetadata, ConvertConfig, ImageAsset, MistralOcrResponse, OcrPage, OcrTable,
     PageProgressionDirection, RenderedBook, RenderedChapter, TableFormat,
 };
+use crate::notes::FootnoteStore;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use pulldown_cmark::{html, Options, Parser};
@@ -29,7 +30,7 @@ pub fn normalize_to_rendered_book(
     let extracted_images = extract_images(&pages, cfg.include_images)?;
     let language = language::resolve(&cfg.language, metadata.language.as_deref());
 
-    let mut page_markdown = Vec::new();
+    let mut page_markdown = Vec::with_capacity(pages.len());
     for page in &pages {
         let mut markdown = page.markdown.clone();
 
@@ -42,13 +43,19 @@ pub fn normalize_to_rendered_book(
             markdown = strip_markdown_images(markdown);
         }
 
-        let trimmed = markdown.trim();
-        if !trimmed.is_empty() {
-            page_markdown.push(trimmed.to_owned());
-        }
+        page_markdown.push(markdown.trim().to_owned());
     }
 
-    let full_markdown = page_markdown.join("\n\n");
+    let mut notes = FootnoteStore::new();
+    notes.extract_from_pages(&mut page_markdown);
+    notes.tokenize_references(&mut page_markdown);
+
+    let full_markdown = page_markdown
+        .iter()
+        .filter(|markdown| !markdown.trim().is_empty())
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\n\n");
     let chapter_drafts = split_into_chapters(&full_markdown);
 
     if chapter_drafts.is_empty() {
@@ -72,6 +79,9 @@ pub fn normalize_to_rendered_book(
 
         let file_name = format!("chapter-{:03}-{unique_slug}.xhtml", index + 1);
         let html_fragment = render_markdown_to_html(&markdown);
+        let html_fragment = notes.resolve_chapter_html(html_fragment, index + 1, |note_markdown| {
+            render_markdown_to_html(note_markdown)
+        });
         let xhtml = wrap_xhtml_document(&title, &language, &html_fragment);
 
         chapters.push(RenderedChapter {
@@ -783,7 +793,7 @@ fn wrap_xhtml_document(title: &str, language: &str, body_html: &str) -> String {
     let escaped_title = xml_escape(title);
     let escaped_lang = xml_escape(language);
     format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"{escaped_lang}\" lang=\"{escaped_lang}\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <title>{escaped_title}</title>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"../styles/book.css\" />\n  </head>\n  <body class=\"chapter\">\n{body_html}\n  </body>\n</html>\n"
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"{escaped_lang}\" lang=\"{escaped_lang}\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <title>{escaped_title}</title>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"../styles/book.css\" />\n  </head>\n  <body class=\"chapter\">\n{body_html}\n  </body>\n</html>\n"
     )
 }
 
