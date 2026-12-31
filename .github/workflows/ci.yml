@@ -169,6 +169,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Test AppImage library repacking
+        run: scripts/test-appimage-system-libraries.sh
+
       - uses: actions/download-artifact@v8
         with:
           name: linux-bundles
