@@ -136,26 +136,44 @@ fn normalize_comic_to_rendered_book(
     }
 
     let empty_page_map = HashMap::new();
+    let empty_page_areas = HashMap::new();
     let mut chapters = Vec::new();
     for page in pages {
         let page_map = extracted_images
             .page_maps
             .get(&page.index)
             .unwrap_or(&empty_page_map);
-        let Some(image_path) = resolve_comic_page_image_path(page, page_map) else {
-            continue;
-        };
-
+        let page_areas = extracted_images
+            .page_areas
+            .get(&page.index)
+            .unwrap_or(&empty_page_areas);
         let page_number = page.index + 1;
         let title = format!("Page {page_number}");
         let chapter_number = chapters.len() + 1;
+        let file_name = format!("chapter-{chapter_number:03}-page-{page_number:03}.xhtml");
+        let id = format!("chapter-{chapter_number:03}");
 
+        if let Some(image_path) = resolve_comic_page_image_path(page, page_map, page_areas) {
+            chapters.push(RenderedChapter {
+                id,
+                title: title.clone(),
+                file_name,
+                markdown: format!("![{title}]({image_path})"),
+                xhtml: render_comic_page_xhtml(&title, &language, &image_path),
+            });
+            continue;
+        }
+
+        let markdown = strip_markdown_images(page.markdown.clone())
+            .trim()
+            .to_owned();
+        let html_fragment = render_markdown_to_html(&markdown);
         chapters.push(RenderedChapter {
-            id: format!("chapter-{chapter_number:03}"),
+            id,
             title: title.clone(),
-            file_name: format!("chapter-{chapter_number:03}-page-{page_number:03}.xhtml"),
-            markdown: format!("![{title}]({image_path})"),
-            xhtml: render_comic_page_xhtml(&title, &language, &image_path),
+            file_name,
+            markdown,
+            xhtml: wrap_xhtml_document(&title, &language, &html_fragment),
         });
     }
 
@@ -191,6 +209,7 @@ fn normalize_comic_to_rendered_book(
 struct ExtractedImages {
     images: Vec<ImageAsset>,
     page_maps: HashMap<usize, HashMap<String, String>>,
+    page_areas: HashMap<usize, HashMap<String, u64>>,
     cover_image: Option<String>,
     warnings: Vec<String>,
 }
@@ -200,6 +219,7 @@ fn extract_images(pages: &[OcrPage], include_images: bool) -> Result<ExtractedIm
 
     let mut images = Vec::new();
     let mut page_maps: HashMap<usize, HashMap<String, String>> = HashMap::new();
+    let mut page_areas: HashMap<usize, HashMap<String, u64>> = HashMap::new();
     let mut cover_image = None;
     let mut used_filenames = HashSet::new();
     let mut skipped_count = 0_usize;
@@ -255,6 +275,11 @@ fn extract_images(pages: &[OcrPage], include_images: bool) -> Result<ExtractedIm
                 continue;
             };
 
+            let area = image_bytes_area(&bytes);
+            page_areas
+                .entry(page.index)
+                .or_default()
+                .insert(image.id.clone(), area);
             let file_name =
                 unique_asset_name(&image.id, page.index, index, extension, &mut used_filenames);
 
@@ -312,6 +337,7 @@ fn extract_images(pages: &[OcrPage], include_images: bool) -> Result<ExtractedIm
     Ok(ExtractedImages {
         images,
         page_maps,
+        page_areas,
         cover_image,
         warnings,
     })
@@ -584,33 +610,78 @@ fn strip_markdown_images(markdown: String) -> String {
 fn resolve_comic_page_image_path(
     page: &OcrPage,
     image_map: &HashMap<String, String>,
+    image_areas: &HashMap<String, u64>,
 ) -> Option<String> {
+    let mut best: Option<(u64, &str)> = None;
     for image in &page.images {
-        if let Some(mapped) = image_map.get(&image.id) {
-            return Some(mapped.clone());
+        // An ID without a payload can also appear on an earlier page.
+        if image.image_base64.is_none() {
+            continue;
+        }
+        let Some(mapped) = image_map.get(&image.id) else {
+            continue;
+        };
+        let area = image_areas.get(&image.id).copied().unwrap_or(0);
+        if best.is_none_or(|(best_area, _)| area > best_area) {
+            best = Some((area, mapped.as_str()));
         }
     }
-
-    let first_markdown_target = first_markdown_image_target(&page.markdown)?;
-    image_map.get(&first_markdown_target).cloned().or_else(|| {
-        if first_markdown_target.starts_with("../images/") {
-            Some(first_markdown_target)
-        } else {
-            None
-        }
-    })
+    // Markdown paths alone cannot identify an image belonging to this page.
+    best.map(|(_, mapped)| mapped.to_owned())
 }
 
-fn first_markdown_image_target(markdown: &str) -> Option<String> {
-    let Ok(image_re) = Regex::new(r"!\[[^\]]*\]\(([^\s\)]+)") else {
-        return None;
-    };
+fn image_bytes_area(bytes: &[u8]) -> u64 {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.len() >= 24 {
+        let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        return u64::from(width) * u64::from(height);
+    }
+    if bytes.starts_with(&[0xff, 0xd8]) {
+        return jpeg_dimensions(bytes)
+            .map(|(width, height)| u64::from(width) * u64::from(height))
+            .unwrap_or(0);
+    }
+    0
+}
 
-    image_re
-        .captures(markdown)
-        .and_then(|captures| captures.get(1))
-        .map(|capture| capture.as_str().trim().to_owned())
-        .filter(|target| !target.is_empty())
+fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let mut index = 2;
+    while index + 4 <= bytes.len() {
+        if bytes[index] != 0xff {
+            return None;
+        }
+        while index < bytes.len() && bytes[index] == 0xff {
+            index += 1;
+        }
+        let marker = *bytes.get(index)?;
+        index += 1;
+        if marker == 0xd9 || marker == 0xda {
+            return None;
+        }
+        if marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+            continue;
+        }
+        let length = usize::from(u16::from_be_bytes([
+            *bytes.get(index)?,
+            *bytes.get(index + 1)?,
+        ]));
+        if length < 2 || index + length > bytes.len() {
+            return None;
+        }
+        let is_sof = matches!(
+            marker,
+            0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf
+        );
+        if is_sof && length >= 7 {
+            let height = u16::from_be_bytes([bytes[index + 3], bytes[index + 4]]);
+            let width = u16::from_be_bytes([bytes[index + 5], bytes[index + 6]]);
+            if width > 0 && height > 0 {
+                return Some((u32::from(width), u32::from(height)));
+            }
+        }
+        index += length;
+    }
+    None
 }
 
 fn split_into_chapters(markdown: &str) -> Vec<(String, String)> {
@@ -1730,12 +1801,57 @@ mod tests {
             String::from("img-1.png"),
             String::from("../images/img-1.png"),
         )]);
-        let resolved = resolve_comic_page_image_path(&page, &map);
+        let resolved = resolve_comic_page_image_path(
+            &page,
+            &map,
+            &HashMap::from([(String::from("img-1.png"), 100)]),
+        );
         assert_eq!(resolved.as_deref(), Some("../images/img-1.png"));
     }
 
     #[test]
-    fn comic_image_resolution_falls_back_to_markdown_reference() {
+    fn comic_image_resolution_chooses_largest_image() {
+        let page = OcrPage {
+            index: 0,
+            markdown: String::from("![small](small.png)\n![large](large.png)"),
+            images: vec![
+                crate::models::OcrImage {
+                    id: String::from("small.png"),
+                    image_base64: Some(String::from("AAA=")),
+                    extra: HashMap::new(),
+                },
+                crate::models::OcrImage {
+                    id: String::from("large.png"),
+                    image_base64: Some(String::from("AAA=")),
+                    extra: HashMap::new(),
+                },
+            ],
+            tables: Vec::new(),
+            hyperlinks: Vec::new(),
+            header: None,
+            footer: None,
+            dimensions: None,
+        };
+        let map = HashMap::from([
+            (
+                String::from("small.png"),
+                String::from("../images/small.png"),
+            ),
+            (
+                String::from("large.png"),
+                String::from("../images/large.png"),
+            ),
+        ]);
+        let areas = HashMap::from([
+            (String::from("small.png"), 1_000),
+            (String::from("large.png"), 90_000),
+        ]);
+        let resolved = resolve_comic_page_image_path(&page, &map, &areas);
+        assert_eq!(resolved.as_deref(), Some("../images/large.png"));
+    }
+
+    #[test]
+    fn comic_markdown_cannot_supply_a_missing_page_image() {
         let page = OcrPage {
             index: 1,
             markdown: String::from("![Page](../images/page-002.jpg)"),
@@ -1747,7 +1863,22 @@ mod tests {
             dimensions: None,
         };
 
-        let resolved = resolve_comic_page_image_path(&page, &HashMap::new());
-        assert_eq!(resolved.as_deref(), Some("../images/page-002.jpg"));
+        let map = HashMap::from([(
+            String::from("other.jpg"),
+            String::from("../images/other.jpg"),
+        )]);
+        let areas = HashMap::new();
+        assert_eq!(resolve_comic_page_image_path(&page, &map, &areas), None);
+
+        let mut page = page;
+        page.markdown = "![Earlier page](other.jpg)".into();
+        assert_eq!(resolve_comic_page_image_path(&page, &map, &areas), None);
+
+        page.images.push(crate::models::OcrImage {
+            id: "other.jpg".into(),
+            image_base64: None,
+            extra: HashMap::new(),
+        });
+        assert_eq!(resolve_comic_page_image_path(&page, &map, &areas), None);
     }
 }

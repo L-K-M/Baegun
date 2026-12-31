@@ -147,6 +147,7 @@ Validation runs `epubcheck` with a timeout (default 120 seconds, `--epubcheck-ti
 - Desktop requests accept an existing PDF/CBZ source and an `.epub` target named after the source (with an optional numeric collision suffix) inside an existing directory. Cache files always stay in the app cache directory (a request may set `no_cache: true` to write and read nothing in it), no debug directory is written, and uploaded PDFs are always deleted after OCR; the request cannot choose cache/debug directories or retention settings.
 - `PDF comic mode` emits one image-first EPUB chapter per PDF page using OCR image payloads. CBZ always emits fixed-layout image pages.
 - The queue supports per-file removal, and the conversion progress modal stops the running conversion as well as the remaining queue. OCR requests already in flight finish or time out, their uploaded file is still deleted, and a paid OCR answer received before cancellation is cached.
+- `PDF comic mode` keeps one EPUB chapter per PDF page and uses the largest image supplied for that page. If OCR supplies only text or a link to a missing picture, the page keeps its text. Empty pages stay blank. CBZ always emits fixed-layout image pages.
 - Desktop completion and cancellation summaries count only files included in the current run, not results retained from earlier runs.
 
 # Development
