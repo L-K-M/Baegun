@@ -1391,4 +1391,20 @@ mod tests {
             bytes: vec![index],
         }
     }
+
+    fn append_png_chunk(output: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        output.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        output.extend_from_slice(kind);
+        output.extend_from_slice(data);
+        let mut crc = crc32fast::Hasher::new();
+        crc.update(kind);
+        crc.update(data);
+        output.extend_from_slice(&crc.finalize().to_be_bytes());
+    }
+
+    #[test]
+    fn fixed_layout_page_declares_language_attribute() {
+        let page = super::render_page_xhtml("Page 1", "ja", "page-0001.png", 100, 200);
+        assert!(page.contains("xml:lang=\"ja\" lang=\"ja\""));
+    }
 }

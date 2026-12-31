@@ -140,10 +140,16 @@ fn build_nav_xhtml(book: &RenderedBook) -> String {
         String::new()
     };
 
+    let direction = if book.page_progression_direction == PageProgressionDirection::RightToLeft {
+        " dir=\"rtl\""
+    } else {
+        ""
+    };
     format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"{}\" lang=\"{}\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <title>Contents</title>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"styles/book.css\" />\n  </head>\n  <body>\n    <nav epub:type=\"toc\" id=\"toc\">\n      <h1>Contents</h1>\n      <ol>\n{}      </ol>\n    </nav>\n{}  </body>\n</html>\n",
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"{}\" lang=\"{}\"{}>\n  <head>\n    <meta charset=\"utf-8\" />\n    <title>Contents</title>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"styles/book.css\" />\n  </head>\n  <body>\n    <nav epub:type=\"toc\" id=\"toc\">\n      <h1>Contents</h1>\n      <ol>\n{}      </ol>\n    </nav>\n{}  </body>\n</html>\n",
         xml_escape(&book.language),
         xml_escape(&book.language),
+        direction,
         toc_items,
         page_list,
     )
@@ -468,7 +474,9 @@ fn build_content_opf(book: &RenderedBook) -> String {
     } else {
         ""
     };
-    let spine_direction = if book.fixed_layout {
+    let spine_direction = if book.fixed_layout
+        || book.page_progression_direction == PageProgressionDirection::RightToLeft
+    {
         format!(
             " page-progression-direction=\"{}\"",
             book.page_progression_direction.as_str()
@@ -627,25 +635,152 @@ fn current_utc_timestamp() -> String {
 
 fn book_css() -> &'static str {
     r#"body {
-  font-family: Georgia, "Times New Roman", serif;
   line-height: 1.5;
   margin: 0;
-  padding: 1rem;
+  padding: 1.25em 1.4em;
+  text-align: start;
+  hyphens: auto;
+  -webkit-hyphens: auto;
+  hyphenate-limit-chars: 5 3 3;
+  overflow-wrap: break-word;
+}
+
+:lang(ja), :lang(zh), :lang(ko), :lang(ar), :lang(he), :lang(fa), :lang(ur) {
+  hyphens: none;
+  -webkit-hyphens: none;
+}
+
+:lang(ja), :lang(zh) {
+  line-break: strict;
 }
 
 h1, h2, h3, h4, h5, h6 {
   line-height: 1.2;
-  margin-top: 1.3em;
-  margin-bottom: 0.6em;
+  margin: 1.3em 0 0.55em;
+  font-weight: bold;
+  break-after: avoid;
+  page-break-after: avoid;
 }
 
-h1 { font-size: 1.8rem; }
-h2 { font-size: 1.5rem; }
-h3 { font-size: 1.25rem; }
+h1 { font-size: 1.7em; }
+h2 { font-size: 1.4em; }
+h3 { font-size: 1.2em; }
+h4, h5, h6 { font-size: 1em; }
+
+body.chapter > h1:first-child,
+body.chapter > h2:first-child {
+  margin-top: 0;
+}
+
+p {
+  margin: 0 0 0.75em;
+  orphans: 2;
+  widows: 2;
+}
+
+ul, ol {
+  margin: 0.6em 0 0.8em;
+  padding-inline-start: 1.5em;
+}
+
+li {
+  margin: 0.2em 0;
+}
+
+li > ul, li > ol {
+  margin: 0.2em 0;
+}
+
+a {
+  color: inherit;
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
 
 img {
   max-width: 100%;
   height: auto;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+figure {
+  margin: 1em 0;
+  break-inside: avoid;
+}
+
+figcaption {
+  font-size: 0.9em;
+  margin-top: 0.35em;
+  text-align: center;
+}
+
+hr {
+  border: 0;
+  border-top: 1px solid;
+  width: 30%;
+  margin: 1.5em auto;
+  opacity: 0.55;
+}
+
+blockquote,
+aside.callout {
+  margin: 1em 0;
+  padding: 0.6em 0.85em;
+  border: 0;
+  border-inline-start: 0.2em solid;
+  background-color: rgba(128, 128, 128, 0.12);
+}
+
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 1em 0;
+  padding: 0.6em 0.75em;
+  background-color: rgba(128, 128, 128, 0.12);
+  font-size: 0.9em;
+  hyphens: none;
+}
+
+code, kbd, samp {
+  font-family: monospace;
+  font-size: 0.95em;
+  hyphens: none;
+}
+
+pre code {
+  font-size: 1em;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+  max-width: 100%;
+  margin: 1em 0;
+  font-size: 0.85em;
+}
+
+thead {
+  display: table-header-group;
+}
+
+tr {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+th, td {
+  border: 1px solid;
+  padding: 0.2em 0.25em;
+  vertical-align: top;
+  overflow-wrap: break-word;
+  hyphens: auto;
+  -webkit-hyphens: auto;
+}
+
+@media (max-width: 480px) {
+  table { font-size: 0.68em; }
+  th, td { padding: 0.1em 0.12em; }
 }
 
 body.cover-page {
@@ -657,12 +792,17 @@ body.cover-page {
 .cover-frame {
   margin: 0;
   padding: 0;
+  text-align: center;
 }
 
 .cover-frame img {
   display: block;
-  width: 100%;
+  margin: 0 auto;
+  max-width: 100%;
+  max-height: 90vh;
+  width: auto;
   height: auto;
+  object-fit: contain;
 }
 
 .fixed-layout,
@@ -689,28 +829,16 @@ body.cover-page {
   object-fit: contain;
 }
 
-table {
-  border-collapse: collapse;
-  width: 100%;
-  margin: 1rem 0;
-}
-
-th, td {
-  border: 1px solid #666;
-  padding: 0.35rem 0.45rem;
-  vertical-align: top;
-}
 
 aside.callout {
-  border-left: 3px solid #666;
-  background: #f5f5f5;
-  padding: 0.6rem 0.8rem;
-  margin: 0.9rem 0;
+  border-inline-start: 3px solid;
+  padding: 0.6em 0.8em;
+  margin: 0.9em 0;
 }
 
 figure.figure,
 figure.table {
-  margin: 1rem 0;
+  margin: 1em 0;
 }
 
 figure img {
@@ -721,8 +849,9 @@ figure img {
 figcaption {
   font-size: 0.9em;
   font-style: italic;
-  margin-top: 0.4rem;
+  margin-top: 0.4em;
 }
+>>>>>>> origin/deepseek-4-1-flash-markup/reader-stylesheet
 "#
 }
 
@@ -748,7 +877,7 @@ fn io_error(path: &str) -> impl Fn(std::io::Error) -> BaegunError + '_ {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_content_opf, package_and_publish};
+    use super::{book_css, build_content_opf, package_and_publish};
     use crate::errors::{BaegunError, ErrorKind, Result};
     use crate::models::{ImageAsset, PageProgressionDirection, RenderedBook, RenderedChapter};
     use crate::output::{ensure_destination_is_distinct, open_source_distinct_from_destination};
@@ -941,6 +1070,31 @@ mod tests {
         let opf_with_cover_page = build_content_opf(&unused_cover);
         assert!(opf_with_cover_page.contains("href=\"text/cover.xhtml\""));
         assert!(opf_with_cover_page.contains("idref=\"cover\""));
+    }
+
+    #[test]
+    fn stylesheet_respects_reader_settings_and_wide_tables() {
+        let css = book_css();
+        assert!(css.contains("text-align: start"));
+        assert!(css.contains("hyphens: auto"));
+        assert!(css.contains(":lang(ja)"));
+        assert!(css.contains("hyphens: none"));
+        assert!(css.contains("@media (max-width: 480px)"));
+        assert!(css.contains("border-inline-start"));
+        assert!(!css.contains("Georgia"));
+        assert!(!css.contains("#f5f5f5"));
+        assert!(!css.contains("100vh"));
+    }
+
+    #[test]
+    fn rtl_reflowable_book_sets_spine_direction() {
+        let mut book = sample_book();
+        book.page_progression_direction = PageProgressionDirection::RightToLeft;
+        let rtl_opf = build_content_opf(&book);
+        assert!(rtl_opf.contains("page-progression-direction=\"rtl\""));
+
+        let ltr_opf = build_content_opf(&sample_book());
+        assert!(!ltr_opf.contains("page-progression-direction"));
     }
 
     #[test]
