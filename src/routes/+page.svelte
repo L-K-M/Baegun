@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { open } from '@tauri-apps/plugin-dialog';
-  import { openPath, openUrl } from '@tauri-apps/plugin-opener';
+  import { openPath, openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import {
+    ArchiveFileIcon,
     BalloonHelp,
     Button,
     Checkbox,
@@ -26,6 +27,7 @@
     ConversionJob,
     ConvertProgressEvent,
     ConvertRequest,
+    ConvertResponse,
     InputEstimate,
     SystemColors
   } from '#lib/types.ts';
@@ -33,6 +35,7 @@
   import { notifications } from '#lib/util/notifications.ts';
   import { WindowManager } from '#lib/windowManager.ts';
   import UpdateNotice from '#lib/components/UpdateNotice.svelte';
+  import JobDetailsDialog from '#lib/components/JobDetailsDialog.svelte';
 
   type SortColumn = 'file' | 'status' | 'output' | 'detail';
 
@@ -134,6 +137,7 @@
   let cancelRequested = false;
   let settingsLoaded = false;
   let backgroundAnnouncement = '';
+  let selectedJobId: string | null = null;
   let sortColumn: SortColumn = 'file';
   let sortDirection: 'asc' | 'desc' = 'asc';
   let inputEstimates: Record<string, InputEstimate> = {};
@@ -144,7 +148,9 @@
 
   $: pendingCount = jobs.filter((job) => job.status === 'pending').length;
   $: doneCount = jobs.filter((job) => job.status === 'done').length;
+  $: failedCount = jobs.filter((job) => job.status === 'error').length;
   $: finishedCount = jobs.filter((job) => job.status === 'done' || job.status === 'error').length;
+  $: selectedJob = selectedJobId ? (jobs.find((job) => job.id === selectedJobId) ?? null) : null;
   $: sortedJobs = [...jobs].sort((left, right) => compareJobs(left, right, sortColumn, sortDirection));
   $: pendingPdfPaths = jobs
     .filter((job) => job.status === 'pending' && isPdf(job.path))
@@ -449,8 +455,8 @@
   async function openMistralApiKeysPage() {
     try {
       await openUrl(MISTRAL_API_KEYS_URL);
-    } catch {
-      notify('Unable to open the Mistral API keys page.', 'error');
+    } catch (error) {
+      notify(errorText(error, 'Unable to open the Mistral API keys page.'), 'error');
     }
   }
 
@@ -460,9 +466,9 @@
     }
 
     try {
-      await openPath(outputDir.trim());
-    } catch {
-      notify('Unable to open the target folder.', 'error');
+      await TauriService.openOutputFolder(outputDir.trim());
+    } catch (error) {
+      notify(errorText(error, 'Unable to open the target folder.'), 'error');
     }
   }
 
@@ -607,6 +613,81 @@
     void refreshInputEstimates();
   }
 
+  function retryJob(id: string) {
+    if (converting) {
+      return;
+    }
+
+    jobs = jobs.map((job) =>
+      job.id === id && job.status === 'error'
+        ? { ...job, status: 'pending', message: undefined, outputPath: undefined, result: undefined }
+        : job
+    );
+    selectedJobId = null;
+  }
+
+  function retryFailed() {
+    if (converting) {
+      return;
+    }
+
+    jobs = jobs.map((job) =>
+      job.status === 'error'
+        ? { ...job, status: 'pending', message: undefined, outputPath: undefined, result: undefined }
+        : job
+    );
+    selectedJobId = null;
+  }
+
+  function openJobDetails(id: string) {
+    selectedJobId = id;
+  }
+
+  function closeJobDetails() {
+    selectedJobId = null;
+  }
+
+  async function openJobBook(path: string) {
+    try {
+      await openPath(path);
+    } catch (error) {
+      notify(errorText(error, 'Unable to open the book.'), 'error');
+    }
+  }
+
+  async function revealJobBook(path: string) {
+    try {
+      await revealItemInDir(path);
+    } catch (error) {
+      notify(errorText(error, 'Unable to show the book in its folder.'), 'error');
+    }
+  }
+
+  function errorText(error: unknown, fallback: string): string {
+    if (typeof error === 'string' && error.trim().length > 0) {
+      return error;
+    }
+    if (error instanceof Error && error.message.trim().length > 0) {
+      return error.message;
+    }
+    return fallback;
+  }
+
+  function formatResult(result: ConvertResponse): string {
+    const parts = [plural(result.pages_processed, 'page'), plural(result.chapters, 'chapter')];
+    if (result.cache_hit) {
+      parts.push('from cache');
+    }
+    if (result.validation_warnings > 0) {
+      parts.push(plural(result.validation_warnings, 'warning'));
+    }
+    return parts.join(' · ');
+  }
+
+  function isCbz(path: string): boolean {
+    return /\.cbz$/i.test(path);
+  }
+
   function handleComicModeChange(checked: boolean) {
     settingsDraft = {
       ...settingsDraft,
@@ -705,10 +786,11 @@
         updateJob(job.id, {
           status: 'done',
           outputPath: result.output_path,
-          message: `pages=${result.pages_processed}, chapters=${result.chapters}${warningSummary}`
+          result,
+          message: formatResult(result)
         });
         if (result.warnings.length > 0) {
-          notifications.add(result.warnings.join(' '), 'info');
+          notify(result.warnings.join(' '), 'info');
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -858,7 +940,6 @@
   function handleWindowClose() {
     windowManager.close();
   }
-
   function handleWindowDrag() {
     windowManager.startDragging();
   }
@@ -897,7 +978,8 @@
         <div class="panel-header">
           <div class="header-actions">
             <Button onclick={chooseBookFiles}>Add Books</Button>
-            <Button onclick={clearFinished} disabled={finishedCount === 0}>Clear Finished</Button>
+            <Button onclick={retryFailed} disabled={failedCount === 0 || converting}>Retry Failed</Button>
+            <Button onclick={clearFinished} disabled={finishedCount === 0 || converting}>Clear Finished</Button>
           </div>
           <Button onclick={openSettingsDialog}>Settings...</Button>
         </div>
@@ -917,15 +999,33 @@
               <tr>
                 <td class="col-file">
                   <div class="file-cell">
-                    <span class="file-icon" aria-hidden="true"><PdfFileIcon alt="" size={16} /></span>
+                    <span class="file-icon" aria-hidden="true">
+                      {#if isCbz(job.path)}
+                        <ArchiveFileIcon alt="" size={16} />
+                      {:else}
+                        <PdfFileIcon alt="" size={16} />
+                      {/if}
+                    </span>
                     <span class="file-name" title={basename(job.path)}>{basename(job.path)}</span>
                   </div>
                 </td>
                 <td class="col-status">
                   <span class="status status-{job.status}">{job.status}</span>
                 </td>
-                <td class="col-output">{job.outputPath || '-'}</td>
-                <td class="col-detail">{job.message || '-'}</td>
+                <td class="col-output" title={job.outputPath || ''}>
+                  {job.outputPath ? basename(job.outputPath) : '-'}
+                </td>
+                <td class="col-detail">
+                  <button
+                    type="button"
+                    class="detail-button"
+                    title={job.status === 'error' ? 'Show the full error' : 'Show details'}
+                    onclick={() => openJobDetails(job.id)}
+                  >
+                    <span class="sr-only">Details for {basename(job.path)}: </span>
+                    {job.message || '-'}
+                  </button>
+                </td>
                 <td class="col-remove">
                   <Button
                     variant="icon"
@@ -971,7 +1071,9 @@
         </div>
 
         <div class="settings-footer">
-          <div class="queue-meta">Pending: {pendingCount} · Done: {doneCount}</div>
+          <div class="queue-meta">
+            Pending: {pendingCount} · Done: {doneCount}{failedCount > 0 ? ` · Failed: ${failedCount}` : ''}
+          </div>
           <div class="settings-footer-actions">
             <BalloonHelp message={openTargetDisabled ? openTargetDisabledMessage : ''} position="top" delay={250}>
               <span>
@@ -992,6 +1094,17 @@
         </div>
       </section>
     </main>
+  {/if}
+
+  {#if selectedJob}
+    <JobDetailsDialog
+      job={selectedJob}
+      busy={converting}
+      onclose={closeJobDetails}
+      onretry={retryJob}
+      onopen={openJobBook}
+      onreveal={revealJobBook}
+    />
   {/if}
 
   {#if showSettingsDialog}
@@ -1322,6 +1435,43 @@
   .col-output,
   .col-detail {
     overflow-wrap: anywhere;
+  }
+
+  .detail-button {
+    display: block;
+    width: 100%;
+    padding: 0;
+    border: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    line-height: inherit;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .detail-button:hover {
+    text-decoration: underline;
+  }
+
+  .detail-button:focus-visible {
+    outline: 1px dotted var(--system7-color-focus-ring, var(--system7-color-accent, #000));
+    outline-offset: 1px;
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
   }
 
   .status {

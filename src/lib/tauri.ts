@@ -55,4 +55,8 @@ export class TauriService {
   static async getSystemColors(): Promise<SystemColors> {
     return await invoke('get_system_colors');
   }
+
+  static async openOutputFolder(path: string): Promise<void> {
+    return await invoke('open_output_folder', { path });
+  }
 }
