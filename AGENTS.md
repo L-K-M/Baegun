@@ -4,7 +4,7 @@ Baegun is now a Rust/Tauri codebase.
 
 This document is the implementation handoff and must be kept in sync with the code.
 
-When behavior changes, also update `README.md`.
+When behavior changes, also update `README.md`. When a person using Baegun notices the change, also add a line for it under `## Unreleased` in `CHANGELOG.md` (create that heading when it is missing); a release turns the heading into the version and date.
 
 ## Product Direction
 
@@ -47,6 +47,8 @@ No Python runtime or Tk GUI remains in the main architecture.
 - Desktop validation resolves `epubcheck` from `PATH`, bundled resources, common Homebrew/MacPorts locations, or `EPUBCHECK_BIN`; requests cannot supply an executable path.
 - Desktop conversion requests cannot choose cache/debug directories or keep uploaded files; cache stays in the app cache directory, a request can pass `no_cache: true` to skip reading/writing it, no debug files are written, and uploads are always deleted.
 - Desktop requests validate source/output paths in Rust: absolute existing PDF/CBZ input, absolute `.epub` output named after the input (optional `-N` collision suffix) directly inside an existing directory, and never an existing directory target.
+- The metadata enrichment step sends OCR text to Mistral chat completions whenever title, author, publisher, language, description or subjects are still missing; its result is cached as `<key>.metadata.json`. There is no separate switch for this request.
+- At start the desktop app asks GitHub for the latest release, at most once a day, and shows the update notice when it is newer. It installs nothing.
 
 ## Quality Gates
 
@@ -140,16 +142,18 @@ Important types:
 
 Key modules:
 
-- `mistral.rs`: file upload + OCR request + retry + cleanup
+- `mistral.rs`: file upload + OCR request + metadata chat request + retry + cleanup
 - `metadata.rs`: PDF metadata extraction (byte-level UTF-16/UTF-8/PDFDocEncoding Info strings, balanced literal parentheses, XML-safe filtering) + imprint ISBN/year parsing + metadata merge + optional LLM enrichment
 - `epub.rs`: OPF metadata including title parts, creators and sort names, date, ISBN identifiers; packaging (zip + `content.opf` + `nav.xhtml`)
+- `sanitize.rs`: HTML5 parser and XHTML allowlist sanitizer
 - `cache.rs`: `.baegun-cache` SHA256-keyed OCR payload cache
 - `cbz.rs`: safe local CBZ inspection, ComicInfo parsing, image validation/order, and fixed-layout rendering
 - `pdf_comic.rs`: local extraction of full-page images from scanned PDF comic mode
 - `normalize.rs`: placeholder replacement, chapterization, XHTML rendering; OCR comic mode chooses the largest mapped image with a payload on the current page. A Markdown path alone cannot replace a text or blank page.
 - `page_text.rs`: conservative joining of text split across PDF page boundaries
-- `epub.rs`: EPUB packaging (zip + `content.opf` + `nav.xhtml`)
 - `validate.rs`: optional `epubcheck` execution with a bounded timeout, bounded output capture, process-tree termination on timeout, and structured diagnostic counts (summary line or diagnostic prefixes, never substring matches)
+- `output.rs`: source/output identity checks and the temporary file that replaces the destination atomically
+- `errors.rs`: `BaegunError` and `ErrorKind` with the exit codes of the command line program
 
 ## CLI Contract
 
@@ -191,7 +195,7 @@ Notable options:
 - `--jobs N` (batch: 1-8 books at once, default 1)
 - `--json` (JSON Lines: one object per book, plus summary for batch)
 - `--quiet`
-- `--verbose`
+- `--verbose` (print resolved settings and per-stage diagnostics)
 
 `INPUT` accepts PDF or CBZ. Derived output names (single default and batch) are shortened if needed to keep the filename within 255 units including `.epub` and any `-N` collision suffix; explicit `-o` paths are used as given. Batch mode discovers both. CBZ requires no API key and does not use PDF OCR/cache options. `--comic` is PDF-only and is rejected for CBZ. Recursive discovery does not follow symlinks, skips unreadable subfolders with a warning, and only deletes source files inside the input tree. `--quiet` with `--verbose` is rejected. A batch exits nonzero if a conversion or source deletion fails. PDF destinations are preflighted (writable parent, not a directory, source identity) before cache or OCR work.
 
