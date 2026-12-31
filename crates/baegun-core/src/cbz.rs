@@ -1,4 +1,8 @@
 use crate::cancel::{check_cancel, CancelToken};
+use crate::comic_image::{
+    has_known_image_signature, prepare_page, MAX_DECODED_IMAGE_BYTES, MAX_DECODER_WORK_BYTES,
+    MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS,
+};
 use crate::errors::{BaegunError, Result};
 use crate::language;
 use crate::models::{
@@ -23,10 +27,6 @@ const MAX_ENTRY_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_TOTAL_EXPANDED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_COMPRESSION_RATIO: u64 = 1_000;
 const MAX_COMIC_INFO_BYTES: u64 = 1024 * 1024;
-const MAX_IMAGE_DIMENSION: u32 = 100_000;
-const MAX_IMAGE_PIXELS: u64 = 100_000_000;
-const MAX_DECODED_IMAGE_BYTES: usize = 512 * 1024 * 1024;
-const MAX_DECODER_WORK_BYTES: usize = 64 * 1024 * 1024;
 const READ_BUFFER_BYTES: usize = 64 * 1024;
 
 #[derive(Debug)]
@@ -70,7 +70,10 @@ struct ComicInfoPage {
     front_cover: bool,
 }
 
-pub(crate) fn load_cbz(cfg: &ConvertConfig, cancel: &CancelToken) -> Result<(RenderedBook, usize)> {
+pub(crate) fn load_cbz(
+    cfg: &ConvertConfig,
+    cancel: &CancelToken,
+) -> Result<(RenderedBook, usize, Vec<String>)> {
     check_cancel(cancel)?;
     if cfg.comic_mode {
         return Err(BaegunError::bad_args(
@@ -100,6 +103,9 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig, cancel: &CancelToken) -> Result<(Ren
     let descriptors = inspect_archive(&mut archive, cancel)?;
     let mut comic_info = ComicInfo::default();
     let mut pages = Vec::new();
+    let mut conversions = Vec::<((&'static str, &'static str), usize)>::new();
+    let mut rotated_pages = Vec::new();
+    let mut skipped_pages = Vec::new();
     let mut total_expanded = 0_u64;
 
     for descriptor in descriptors {
@@ -108,41 +114,55 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig, cancel: &CancelToken) -> Result<(Ren
         match descriptor.kind {
             EntryKind::ComicInfo => comic_info = parse_comic_info(&bytes)?,
             EntryKind::Ignored => {}
-            EntryKind::ImageCandidate => match inspect_image(&bytes) {
-                Ok((media_type, extension, width, height)) => {
-                    if pages.len() >= MAX_PAGES {
-                        return Err(BaegunError::bad_args(format!(
-                            "CBZ archive has more than {MAX_PAGES} image pages."
-                        )));
+            EntryKind::ImageCandidate => {
+                let known_signature = has_known_image_signature(&bytes);
+                match prepare_page(bytes) {
+                    Ok(image) => {
+                        if pages.len() >= MAX_PAGES {
+                            return Err(BaegunError::bad_args(format!(
+                                "CBZ archive has more than {MAX_PAGES} image pages."
+                            )));
+                        }
+                        if let Some(conversion) = image.conversion {
+                            if let Some((_, count)) =
+                                conversions.iter_mut().find(|(kind, _)| *kind == conversion)
+                            {
+                                *count += 1;
+                            } else {
+                                conversions.push((conversion, 1));
+                            }
+                        }
+                        if image.rotated {
+                            rotated_pages.push(descriptor.path.clone());
+                        }
+                        pages.push(ComicPage {
+                            source_index: descriptor.index,
+                            source_path: descriptor.path,
+                            media_type: image.media_type,
+                            extension: image.extension,
+                            width: image.width,
+                            height: image.height,
+                            bytes: image.bytes,
+                        });
                     }
-                    pages.push(ComicPage {
-                        source_index: descriptor.index,
-                        source_path: descriptor.path,
-                        media_type,
-                        extension,
-                        width,
-                        height,
-                        bytes,
-                    });
+                    Err(reason) if has_image_extension(&descriptor.path) || known_signature => {
+                        return Err(BaegunError::bad_args(format!(
+                            "Unsupported or malformed CBZ image '{}': {reason}",
+                            descriptor.path
+                        )))
+                    }
+                    Err(_reason) if has_other_image_extension(&descriptor.path) => {
+                        skipped_pages.push(descriptor.path.clone());
+                    }
+                    Err(_) => {}
                 }
-                Err(reason)
-                    if has_image_extension(&descriptor.path)
-                        || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-                        || bytes.starts_with(&[0xff, 0xd8]) =>
-                {
-                    return Err(BaegunError::bad_args(format!(
-                        "Unsupported or malformed CBZ image '{}': {reason}",
-                        descriptor.path
-                    )))
-                }
-                Err(_) => {}
-            },
+            }
         }
     }
 
     if pages.is_empty() {
         return Err(BaegunError::bad_args(
-            "CBZ archive contains no supported JPEG or PNG pages.",
+            "CBZ archive contains no supported image pages (PNG, JPEG, GIF, WebP, or BMP).",
         ));
     }
 
@@ -158,9 +178,41 @@ pub(crate) fn load_cbz(cfg: &ConvertConfig, cancel: &CancelToken) -> Result<(Ren
         ));
     }
     check_cancel(cancel)?;
+    let mut warnings = Vec::new();
+    for ((from, to), count) in conversions {
+        let (subject, verb) = if count == 1 {
+            (format!("1 {from} page"), "was")
+        } else {
+            (format!("{count} {from} pages"), "were")
+        };
+        warnings.push(format!("{subject} {verb} converted to {to}."));
+    }
+    if !rotated_pages.is_empty() {
+        let (subject, verb) = if rotated_pages.len() == 1 {
+            ("CBZ page", "was")
+        } else {
+            ("CBZ pages", "were")
+        };
+        warnings.push(format!(
+            "{subject} {verb} rotated upright from EXIF orientation: {}.",
+            limited_name_list(&rotated_pages)
+        ));
+    }
+    if !skipped_pages.is_empty() {
+        let (subject, verb) = if skipped_pages.len() == 1 {
+            ("unsupported CBZ image page", "was")
+        } else {
+            ("unsupported CBZ image pages", "were")
+        };
+        warnings.push(format!(
+            "{subject} {verb} left out: {}.",
+            limited_name_list(&skipped_pages)
+        ));
+    }
     let page_count = pages.len();
-    let rendered = render_book(cfg, comic_info, pages, cover_page, source_hash);
-    Ok((rendered, page_count))
+    let mut rendered = render_book(cfg, comic_info, pages, cover_page, source_hash);
+    rendered.warnings = warnings.clone();
+    Ok((rendered, page_count, warnings))
 }
 
 fn inspect_archive(
@@ -318,6 +370,36 @@ fn has_image_extension(path: &str) -> bool {
             extension.eq_ignore_ascii_case("jpg")
                 || extension.eq_ignore_ascii_case("jpeg")
                 || extension.eq_ignore_ascii_case("png")
+                || extension.eq_ignore_ascii_case("gif")
+                || extension.eq_ignore_ascii_case("webp")
+                || extension.eq_ignore_ascii_case("bmp")
+        })
+}
+
+fn limited_name_list(names: &[String]) -> String {
+    let shown = names
+        .iter()
+        .take(5)
+        .map(|name| format!("'{name}'"))
+        .collect::<Vec<_>>();
+    let mut text = shown.join(", ");
+    if names.len() > shown.len() {
+        text.push_str(&format!(" and {} more", names.len() - shown.len()));
+    }
+    text
+}
+
+fn has_other_image_extension(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|extension| {
+            [
+                "tif", "tiff", "avif", "heic", "heif", "jxl", "jp2", "j2k", "tga", "dds", "psd",
+                "ico", "svg",
+            ]
+            .iter()
+            .any(|known| extension.eq_ignore_ascii_case(known))
         })
 }
 
@@ -928,7 +1010,7 @@ fn xml_escape(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_comic_info_pages, inspect_image, natural_path_cmp, parse_comic_info,
+        apply_comic_info_pages, limited_name_list, natural_path_cmp, parse_comic_info,
         validate_observed_limits, ComicPage, MAX_COMPRESSION_RATIO,
     };
     use std::cmp::Ordering;
@@ -1005,28 +1087,14 @@ mod tests {
     }
 
     #[test]
-    fn image_sniffing_does_not_trust_extension() {
-        let malformed = b"not really a png";
-        assert!(inspect_image(malformed).is_err());
-    }
-
-    #[test]
-    fn signature_bearing_malformed_images_fail_decoder_validation() {
-        let fake_jpeg = [
-            0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11,
-            0x00, 0xff, 0xd9,
-        ];
-        assert!(inspect_image(&fake_jpeg).is_err());
-
-        let mut invalid_png = b"\x89PNG\r\n\x1a\n".to_vec();
-        let mut ihdr = Vec::new();
-        ihdr.extend_from_slice(&1_u32.to_be_bytes());
-        ihdr.extend_from_slice(&1_u32.to_be_bytes());
-        ihdr.extend_from_slice(&[8, 0, 0, 0, 0]);
-        append_png_chunk(&mut invalid_png, b"IHDR", &ihdr);
-        append_png_chunk(&mut invalid_png, b"IDAT", b"not zlib data");
-        append_png_chunk(&mut invalid_png, b"IEND", &[]);
-        assert!(inspect_image(&invalid_png).is_err());
+    fn warning_name_list_is_capped_at_five() {
+        let names = (1..=7)
+            .map(|index| format!("page-{index}.jpg"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            limited_name_list(&names),
+            "'page-1.jpg', 'page-2.jpg', 'page-3.jpg', 'page-4.jpg', 'page-5.jpg' and 2 more"
+        );
     }
 
     #[test]
@@ -1061,15 +1129,5 @@ mod tests {
             height: 1,
             bytes: vec![index],
         }
-    }
-
-    fn append_png_chunk(output: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-        output.extend_from_slice(&(data.len() as u32).to_be_bytes());
-        output.extend_from_slice(kind);
-        output.extend_from_slice(data);
-        let mut crc = crc32fast::Hasher::new();
-        crc.update(kind);
-        crc.update(data);
-        output.extend_from_slice(&crc.finalize().to_be_bytes());
     }
 }

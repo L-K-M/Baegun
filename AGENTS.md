@@ -21,6 +21,7 @@ No Python runtime or Tk GUI remains in the main architecture.
 - CBZ content is converted locally without Mistral, OCR, extraction, or cache use.
 - OCR payloads are cached under `.baegun-cache` by default in a private directory with atomic writes, no default size limit (optional `BAEGUN_CACHE_MAX_BYTES` with eviction warnings), and `baegun cache stats|list|clear` management; corrupt entries are misses and left in place, and a failed cache write is a warning after paid OCR.
 - A scene break written as three star-only lines is normalized to a thematic break instead of three empty list items.
+- CBZ pages may be JPEG, PNG, GIF, WebP, or BMP; GIF/WebP/BMP become PNG or JPEG (PNG for transparency or smaller size), JPEG EXIF orientation is applied while keeping RGB ICC profiles, CMYK JPEG becomes RGB without the CMYK profile, and transformed or skipped pages are reported in `ConvertSummary.warnings` (conversions aggregated by kind, rotated/skipped page names capped at five plus a count).
 - Use `--no-cache` for sensitive documents.
 - Uploaded OCR files request owner-only visibility and, unless `--keep-remote-file` is set, a one-hour expiry. Deletion confirmation is checked, failures are reported as warnings, and pending file IDs are retried on a later online conversion.
 - Input and output paths that identify the same filesystem file are rejected before cache or network work, before temporary-file creation, and immediately before publication, including noncanonical, symlink, and hard-link aliases where supported.
@@ -265,7 +266,7 @@ For CBZ, use generated image/page names, store image ZIP entries without recompr
 - Reject encrypted entries, symlinks/non-regular entries, absolute paths, traversal paths, malformed JPEG/PNG pages, and unsupported content presented with a supported image extension.
 - Ignore directories, `__MACOSX`, `.DS_Store`, `Thumbs.db`, and `._` resource forks.
 - Fully read accepted regular entries through EOF so ZIP CRC validation completes; rejected over-limit entries may stop at the detection byte.
-- Sniff JPEG/PNG bytes rather than trusting archive extensions, then fully decode with 100,000-pixel per-axis, 100-million-pixel total, and 512-MiB decoded-allocation limits; use generated EPUB asset names only.
+- Sniff JPEG/PNG/GIF/WebP/BMP bytes rather than trusting archive extensions, then fully decode with 100,000-pixel per-axis, 100-million-pixel total, and 512-MiB decoded-allocation limits; transcode non-PNG/JPEG pages to PNG or JPEG, apply JPEG EXIF orientation, and convert CMYK JPEG to RGB; report converted or skipped pages as warnings; use generated EPUB asset names only.
 - Natural-sort relative archive paths deterministically, component by component, with numeric runs ordered by numeric value.
 - Bound root `ComicInfo.xml` to 1 MiB, reject duplicates and DTDs/external entities, and honor supported declared legacy encodings.
 - Hash the complete CBZ source stream for the EPUB identifier without loading another full source copy.

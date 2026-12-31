@@ -2,6 +2,7 @@ mod cache;
 mod cancel;
 mod captions;
 mod cbz;
+mod comic_image;
 mod epub;
 mod errors;
 mod language;
@@ -409,7 +410,7 @@ where
         Some(false),
     );
     cancel::check_cancel(cancel)?;
-    let (rendered, pages_processed) = cbz::load_cbz(cfg, cancel)?;
+    let (rendered, pages_processed, warnings) = cbz::load_cbz(cfg, cancel)?;
     cancel::check_cancel(cancel)?;
 
     emit_progress(
@@ -462,7 +463,7 @@ where
         chapters: rendered.chapters.len(),
         images: rendered.images.len(),
         cache_hit: false,
-        warnings: rendered.warnings,
+        warnings,
         validation,
     };
     emit_progress(

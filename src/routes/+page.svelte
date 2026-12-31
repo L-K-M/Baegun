@@ -676,12 +676,15 @@
 
       try {
         const result = await TauriService.convertBook(request);
-        const warningSuffix =
-          result.warnings.length > 0 ? `; ${result.warnings.join(' ')}` : '';
+        const warnings = result.warnings ?? [];
+        const warningSummary =
+          warnings.length > 0
+            ? `; ${warnings.length} warning(s): ${warnings[0]}${warnings.length > 1 ? ` (+${warnings.length - 1} more)` : ''}`
+            : '';
         updateJob(job.id, {
           status: 'done',
           outputPath: result.output_path,
-          message: `pages=${result.pages_processed}, chapters=${result.chapters}${warningSuffix}`
+          message: `pages=${result.pages_processed}, chapters=${result.chapters}${warningSummary}`
         });
         if (result.warnings.length > 0) {
           notifications.add(result.warnings.join(' '), 'info');
