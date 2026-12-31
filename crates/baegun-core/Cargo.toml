@@ -9,6 +9,7 @@ base64.workspace = true
 chrono.workspace = true
 crc32fast.workspace = true
 flate2.workspace = true
+html5ever.workspace = true
 image.workspace = true
 jpeg-decoder.workspace = true
 oxilangtag.workspace = true

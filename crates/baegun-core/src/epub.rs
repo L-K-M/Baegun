@@ -1095,20 +1095,11 @@ figcaption {
   font-style: italic;
   margin-top: 0.4em;
 }
->>>>>>> origin/deepseek-4-1-flash-markup/reader-stylesheet
 "#
 }
 
 fn xml_escape(input: &str) -> String {
-    input
-        .chars()
-        .filter(|character| crate::metadata::is_xml_char(*character))
-        .collect::<String>()
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+    crate::sanitize::escape_xml_attribute(input)
 }
 
 fn zip_error(path: &str) -> impl Fn(zip::result::ZipError) -> BaegunError + '_ {

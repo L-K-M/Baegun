@@ -19,6 +19,7 @@ mod page_text;
 mod pages;
 mod pdf_comic;
 mod remote;
+mod sanitize;
 mod service;
 mod validate;
 

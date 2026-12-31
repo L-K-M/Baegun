@@ -18,6 +18,7 @@ base64 = "0.23"
 chrono = { version = "0.4", features = ["clock"] }
 crc32fast = "1.5"
 flate2 = "1.1"
+html5ever = "0.38"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 clap = { version = "4.5", features = ["derive"] }
 jpeg-decoder = { version = "0.3", default-features = false }
