@@ -955,6 +955,16 @@ trailer << /Root 1 0 R /Info 9 0 R /Encrypt 8 0 R >>";
         assert_eq!(metadata.author.as_deref(), Some("Cal Newport"));
     }
 
+    #[test]
+    fn existing_cached_ocr_payload_remains_readable() {
+        let payload: MistralOcrResponse = serde_json::from_str(
+            r##"{"pages":[{"index":0,"markdown":"# Cached Book"}],"model":"mistral-ocr-latest"}"##,
+        )
+        .expect("older cached payload should deserialize");
+
+        assert_eq!(payload.pages.len(), 1);
+    }
+
     fn ocr_payload(markdown: &str) -> MistralOcrResponse {
         MistralOcrResponse {
             pages: vec![OcrPage {
