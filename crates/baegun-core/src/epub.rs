@@ -1,6 +1,7 @@
 use crate::errors::{BaegunError, Result};
 use crate::models::{PageProgressionDirection, RenderedBook};
 use crate::output::AtomicOutput;
+use regex::Regex;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
@@ -120,18 +121,199 @@ fn container_xml() -> &'static str {
 "#
 }
 
-fn build_nav_xhtml(book: &RenderedBook) -> String {
-    let mut page_items = String::new();
+struct PageEntry {
+    href: String,
+    label: String,
+}
+
+struct NavHeading {
+    level: u8,
+    id: String,
+    text: String,
+}
+
+fn xml_unescape(input: &str) -> String {
+    let mut output = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(position) = rest.find('&') {
+        output.push_str(&rest[..position]);
+        let after = &rest[position + 1..];
+        if let Some(end) = after.find(';') {
+            let entity = &after[..end];
+            let decoded = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                    u32::from_str_radix(&entity[2..], 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                }
+                _ if entity.starts_with('#') => {
+                    entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+                }
+                _ => None,
+            };
+            if let Some(ch) = decoded {
+                output.push(ch);
+                rest = &after[end + 1..];
+                continue;
+            }
+        }
+        output.push('&');
+        rest = after;
+    }
+    output.push_str(rest);
+    output
+}
+
+fn extract_attribute(tag: &str, name: &str) -> Option<String> {
+    let needle = format!("{name}=\"");
+    let start = tag.find(&needle)? + needle.len();
+    let rest = &tag[start..];
+    let end = rest.find('"')?;
+    Some(xml_unescape(&rest[..end]))
+}
+
+fn collect_page_entries(book: &RenderedBook) -> Vec<PageEntry> {
+    let mut entries = Vec::new();
     for chapter in &book.chapters {
-        page_items.push_str(&format!(
-            "      <li><a href=\"text/{}\">{}</a></li>\n",
-            chapter.file_name,
-            xml_escape(&chapter.title)
+        let mut content = chapter.xhtml.as_str();
+        while let Some(position) = content.find("<span") {
+            let after = &content[position + 5..];
+            let Some(end) = after.find('>') else {
+                break;
+            };
+            let tag = &after[..end];
+            if tag.contains("epub:type=\"pagebreak\"") {
+                if let Some(id) = extract_attribute(tag, "id") {
+                    let label = extract_attribute(tag, "aria-label")
+                        .or_else(|| extract_attribute(tag, "title"))
+                        .filter(|value| !value.trim().is_empty())
+                        .unwrap_or_else(|| id.trim_start_matches("page-").to_owned());
+                    entries.push(PageEntry {
+                        href: format!("text/{}#{}", chapter.file_name, id),
+                        label,
+                    });
+                }
+            }
+            content = &after[end + 1..];
+        }
+    }
+    entries
+}
+
+fn chapter_headings(chapter: &crate::models::RenderedChapter) -> Vec<NavHeading> {
+    let Ok(heading_re) = Regex::new(r#"(?s)<h([1-6])[^>]*\bid="([^"]+)"[^>]*>(.*?)</h[1-6]>"#)
+    else {
+        return Vec::new();
+    };
+    let Ok(tag_re) = Regex::new(r"<[^>]+>") else {
+        return Vec::new();
+    };
+    let mut headings = Vec::new();
+    for captures in heading_re.captures_iter(&chapter.xhtml) {
+        let level = captures
+            .get(1)
+            .and_then(|value| value.as_str().parse::<u8>().ok())
+            .unwrap_or(2);
+        if level <= 1 {
+            continue;
+        }
+        let id = captures
+            .get(2)
+            .map(|value| xml_unescape(value.as_str()))
+            .unwrap_or_default();
+        let raw_text = captures.get(3).map(|value| value.as_str()).unwrap_or("");
+        let plain = xml_unescape(&tag_re.replace_all(raw_text, ""));
+        let text = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !id.trim().is_empty() && !text.is_empty() {
+            headings.push(NavHeading {
+                level,
+                id: id.trim().to_owned(),
+                text,
+            });
+        }
+    }
+    headings
+}
+
+fn render_nested_toc(
+    headings: &[NavHeading],
+    index: &mut usize,
+    parent_level: u8,
+    file_name: &str,
+    output: &mut String,
+) {
+    output.push_str("<ol>\n");
+    while *index < headings.len() {
+        let heading = &headings[*index];
+        if heading.level <= parent_level {
+            break;
+        }
+        *index += 1;
+        output.push_str(&format!(
+            "<li><a href=\"text/{}#{}\">{}</a>",
+            xml_escape(file_name),
+            xml_escape(&heading.id),
+            xml_escape(&heading.text)
         ));
+        if *index < headings.len() && headings[*index].level > heading.level {
+            render_nested_toc(headings, index, heading.level, file_name, output);
+        }
+        output.push_str("</li>\n");
+    }
+    output.push_str("</ol>\n");
+}
+
+fn render_chapter_toc_item(chapter: &crate::models::RenderedChapter, indent: &str) -> String {
+    let mut item = format!(
+        "{indent}<li><a href=\"text/{}\">{}</a>",
+        xml_escape(&chapter.file_name),
+        xml_escape(&chapter.title)
+    );
+    let headings = chapter_headings(chapter);
+    if !headings.is_empty() {
+        let mut index = 0_usize;
+        let mut nested = String::new();
+        render_nested_toc(&headings, &mut index, 1, &chapter.file_name, &mut nested);
+        item.push('\n');
+        item.push_str(&nested);
+    }
+    item.push_str("</li>\n");
+    item
+}
+
+fn build_nav_xhtml(book: &RenderedBook) -> String {
+    let mut fixed_page_items = String::new();
+    if book.fixed_layout {
+        for chapter in &book.chapters {
+            fixed_page_items.push_str(&format!(
+                "      <li><a href=\"text/{}\">{}</a></li>\n",
+                xml_escape(&chapter.file_name),
+                xml_escape(&chapter.title)
+            ));
+        }
     }
     let toc_items = build_toc_items(book);
 
+    let page_entries = collect_page_entries(book);
     let page_list = if book.fixed_layout {
+        format!(
+            "    <nav epub:type=\"page-list\" id=\"page-list\">\n      <h2>Pages</h2>\n      <ol>\n{}      </ol>\n    </nav>\n",
+            fixed_page_items
+        )
+    } else if !page_entries.is_empty() {
+        let mut page_items = String::new();
+        for entry in &page_entries {
+            page_items.push_str(&format!(
+                "        <li><a href=\"{}\">{}</a></li>\n",
+                xml_escape(&entry.href),
+                xml_escape(&entry.label)
+            ));
+        }
         format!(
             "    <nav epub:type=\"page-list\" id=\"page-list\">\n      <h2>Pages</h2>\n      <ol>\n{}      </ol>\n    </nav>\n",
             page_items
@@ -166,12 +348,7 @@ fn build_toc_items(book: &RenderedBook) -> String {
             .map(String::as_str)
             .unwrap_or("");
         if group.is_empty() {
-            let chapter = &book.chapters[index];
-            items.push_str(&format!(
-                "      <li><a href=\"text/{}\">{}</a></li>\n",
-                chapter.file_name,
-                xml_escape(&chapter.title)
-            ));
+            items.push_str(&render_chapter_toc_item(&book.chapters[index], "      "));
             index += 1;
             continue;
         }
@@ -192,13 +369,13 @@ fn build_toc_items(book: &RenderedBook) -> String {
         let first = &book.chapters[start];
         items.push_str(&format!(
             "      <li><a href=\"text/{}\">{}</a>\n        <ol>\n",
-            first.file_name,
+            xml_escape(&first.file_name),
             xml_escape(group)
         ));
         for chapter in &book.chapters[start..end] {
             items.push_str(&format!(
                 "          <li><a href=\"text/{}\">{}</a></li>\n",
-                chapter.file_name,
+                xml_escape(&chapter.file_name),
                 xml_escape(&chapter.title)
             ));
         }
@@ -206,6 +383,63 @@ fn build_toc_items(book: &RenderedBook) -> String {
         index = end;
     }
     items
+}
+
+fn build_accessibility_meta(
+    book: &RenderedBook,
+    has_page_list: bool,
+    has_headings: bool,
+    has_images: bool,
+) -> String {
+    let mut meta = String::new();
+    if book.fixed_layout {
+        meta.push_str("    <meta property=\"schema:accessMode\">visual</meta>\n");
+        meta.push_str("    <meta property=\"schema:accessModeSufficient\">visual</meta>\n");
+    } else {
+        meta.push_str("    <meta property=\"schema:accessMode\">textual</meta>\n");
+        if has_images {
+            meta.push_str("    <meta property=\"schema:accessMode\">visual</meta>\n");
+        } else {
+            meta.push_str("    <meta property=\"schema:accessModeSufficient\">textual</meta>\n");
+        }
+    }
+    meta.push_str("    <meta property=\"schema:accessibilityFeature\">tableOfContents</meta>\n");
+    meta.push_str("    <meta property=\"schema:accessibilityFeature\">readingOrder</meta>\n");
+    if !book.fixed_layout && has_headings {
+        meta.push_str(
+            "    <meta property=\"schema:accessibilityFeature\">structuralNavigation</meta>\n",
+        );
+    }
+    if has_page_list {
+        meta.push_str("    <meta property=\"schema:accessibilityFeature\">pageNavigation</meta>\n");
+    }
+    if !book.fixed_layout && has_page_list {
+        meta.push_str(
+            "    <meta property=\"schema:accessibilityFeature\">pageBreakMarkers</meta>\n",
+        );
+        let source = page_break_source(book);
+        meta.push_str(&format!(
+            "    <meta property=\"pageBreakSource\">{}</meta>\n",
+            xml_escape(&source)
+        ));
+    }
+    meta.push_str("    <meta property=\"schema:accessibilityHazard\">none</meta>\n");
+    meta
+}
+
+fn page_break_source(book: &RenderedBook) -> String {
+    let title = book.title.trim();
+    let publisher = book
+        .publisher
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    match (title.is_empty(), publisher) {
+        (false, Some(publisher)) => format!("{title}, {publisher}"),
+        (false, None) => title.to_owned(),
+        (true, Some(publisher)) => publisher.to_owned(),
+        (true, None) => "PDF".to_owned(),
+    }
 }
 
 fn build_cover_xhtml(book: &RenderedBook, cover_image: &str) -> String {
@@ -469,11 +703,20 @@ fn build_content_opf(book: &RenderedBook) -> String {
     } else {
         String::new()
     };
-    let package_prefix = if book.fixed_layout {
-        " prefix=\"rendition: http://www.idpf.org/vocab/rendition/# schema: http://schema.org/\""
-    } else {
-        ""
-    };
+    let page_entries = collect_page_entries(book);
+    let has_page_list = book.fixed_layout || !page_entries.is_empty();
+    let has_headings = book
+        .chapters
+        .iter()
+        .any(|chapter| !chapter_headings(chapter).is_empty() || chapter.xhtml.contains("<h1"));
+    let accessibility_meta =
+        build_accessibility_meta(book, has_page_list, has_headings, !book.images.is_empty());
+
+    let mut prefix_tokens = vec!["schema: http://schema.org/"];
+    if book.fixed_layout {
+        prefix_tokens.push("rendition: http://www.idpf.org/vocab/rendition/#");
+    }
+    let package_prefix = format!(" prefix=\"{}\"", prefix_tokens.join(" "));
     let spine_direction = if book.fixed_layout
         || book.page_progression_direction == PageProgressionDirection::RightToLeft
     {
@@ -486,7 +729,7 @@ fn build_content_opf(book: &RenderedBook) -> String {
     };
 
     format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<package xmlns=\"http://www.idpf.org/2007/opf\" unique-identifier=\"bookid\" version=\"3.0\"{}>\n  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n    <dc:identifier id=\"bookid\">urn:sha256:{}</dc:identifier>\n{}{}    <dc:language>{}</dc:language>\n{}{}{}{}{}{}{}    {}  </metadata>\n  <manifest>\n{}  </manifest>\n  <spine{}>\n{}  </spine>\n</package>\n",
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<package xmlns=\"http://www.idpf.org/2007/opf\" unique-identifier=\"bookid\" version=\"3.0\"{}>\n  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n    <dc:identifier id=\"bookid\">urn:sha256:{}</dc:identifier>\n{}{}    <dc:language>{}</dc:language>\n{}{}{}{}{}{}{}    {}{}  </metadata>\n  <manifest>\n{}  </manifest>\n  <spine{}>\n{}  </spine>\n</package>\n",
         package_prefix,
         xml_escape(&book.source_hash),
         title_meta,
@@ -497,6 +740,7 @@ fn build_content_opf(book: &RenderedBook) -> String {
         description_meta,
         subject_meta,
         date_meta,
+        accessibility_meta,
         modified_meta,
         rendition_meta,
         extras_meta,
@@ -877,7 +1121,7 @@ fn io_error(path: &str) -> impl Fn(std::io::Error) -> BaegunError + '_ {
 
 #[cfg(test)]
 mod tests {
-    use super::{book_css, build_content_opf, package_and_publish};
+    use super::{book_css, build_content_opf, build_nav_xhtml, package_and_publish};
     use crate::errors::{BaegunError, ErrorKind, Result};
     use crate::models::{ImageAsset, PageProgressionDirection, RenderedBook, RenderedChapter};
     use crate::output::{ensure_destination_is_distinct, open_source_distinct_from_destination};
@@ -1095,6 +1339,85 @@ mod tests {
 
         let ltr_opf = build_content_opf(&sample_book());
         assert!(!ltr_opf.contains("page-progression-direction"));
+    }
+
+    #[test]
+    fn navigation_nests_headings_and_lists_original_pages() {
+        let mut book = sample_book();
+        book.chapters[0].xhtml = concat!(
+            "<html><body>",
+            "<h1 id=\"one\">One</h1>",
+            "<h2 id=\"part-a\">Part A</h2>",
+            "<p>Text</p>",
+            "<h3 id=\"detail\">Detail</h3>",
+            "<h2 id=\"part-b\">Part B</h2>",
+            "<span epub:type=\"pagebreak\" role=\"doc-pagebreak\" id=\"page-002\" aria-label=\"iv\"></span>",
+            "</body></html>"
+        )
+        .to_string();
+        let nav = build_nav_xhtml(&book);
+        assert!(nav.contains("href=\"text/chapter-001-one.xhtml#part-a\""));
+        assert!(nav.contains("<ol>\n<li><a href=\"text/chapter-001-one.xhtml#part-a\">Part A</a>"));
+        assert!(nav.contains("href=\"text/chapter-001-one.xhtml#detail\""));
+        assert!(nav.contains("href=\"text/chapter-001-one.xhtml#part-b\""));
+        assert!(nav.contains("epub:type=\"page-list\""));
+        assert!(nav.contains("href=\"text/chapter-001-one.xhtml#page-002\">iv</a>"));
+    }
+
+    #[test]
+    fn accessibility_metadata_is_truthful_for_text_and_fixed_layout() {
+        let text_opf = build_content_opf(&sample_book());
+        assert!(text_opf.contains("prefix=\"schema: http://schema.org/\""));
+        assert!(text_opf.contains("<meta property=\"schema:accessMode\">textual</meta>"));
+        assert!(text_opf.contains("<meta property=\"schema:accessModeSufficient\">textual</meta>"));
+        assert!(text_opf
+            .contains("<meta property=\"schema:accessibilityFeature\">tableOfContents</meta>"));
+        assert!(
+            text_opf.contains("<meta property=\"schema:accessibilityFeature\">readingOrder</meta>")
+        );
+        assert!(text_opf.contains("<meta property=\"schema:accessibilityHazard\">none</meta>"));
+        assert!(!text_opf.contains("pageNavigation"));
+        assert!(!text_opf.contains("pageBreakMarkers"));
+        assert!(!text_opf.contains("printPageNumbers"));
+        assert!(!text_opf.contains("pageBreakSource"));
+
+        let mut fixed = sample_book();
+        fixed.fixed_layout = true;
+        let fixed_opf = build_content_opf(&fixed);
+        assert!(fixed_opf.contains("prefix=\"schema: http://schema.org/ rendition: http://www.idpf.org/vocab/rendition/#\""));
+        assert!(fixed_opf.contains("<meta property=\"schema:accessMode\">visual</meta>"));
+        assert!(!fixed_opf.contains("<meta property=\"schema:accessMode\">textual</meta>"));
+        assert!(fixed_opf
+            .contains("<meta property=\"schema:accessibilityFeature\">pageNavigation</meta>"));
+        assert!(!fixed_opf.contains("pageBreakMarkers"));
+        assert!(!fixed_opf.contains("printPageNumbers"));
+        assert!(!fixed_opf.contains("pageBreakSource"));
+    }
+
+    #[test]
+    fn page_break_metadata_names_source_and_markers() {
+        let mut book = sample_book();
+        book.title = "Ledger".to_string();
+        book.publisher = Some("ACME Press".to_string());
+        book.chapters[0].xhtml = concat!(
+            "<html><body><p>",
+            "<span epub:type=\"pagebreak\" role=\"doc-pagebreak\" id=\"page-002\" aria-label=\"IV\"></span>",
+            "Text</p></body></html>"
+        )
+        .to_string();
+        let opf = build_content_opf(&book);
+        assert!(
+            opf.contains("<meta property=\"schema:accessibilityFeature\">pageBreakMarkers</meta>")
+        );
+        assert!(!opf.contains("printPageNumbers"));
+        assert!(opf.contains("<meta property=\"pageBreakSource\">Ledger, ACME Press</meta>"));
+        let nav = build_nav_xhtml(&book);
+        assert!(nav.contains("href=\"text/chapter-001-one.xhtml#page-002\">IV</a>"));
+
+        let mut without_publisher = book.clone();
+        without_publisher.publisher = None;
+        let opf_without_publisher = build_content_opf(&without_publisher);
+        assert!(opf_without_publisher.contains("<meta property=\"pageBreakSource\">Ledger</meta>"));
     }
 
     #[test]

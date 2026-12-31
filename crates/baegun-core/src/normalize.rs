@@ -37,8 +37,8 @@ pub fn normalize_to_rendered_book(
     let extracted_images = extract_images(&pages, cfg.include_images)?;
     let language = language::resolve(&cfg.language, metadata.language.as_deref());
 
-    let mut page_markdown = Vec::with_capacity(pages.len());
-    for page in &pages {
+    let mut page_markdown = Vec::new();
+    for (position, page) in pages.iter().enumerate() {
         let mut markdown = page.markdown.clone();
 
         markdown = strip_header_footer(markdown, page.header.as_deref(), page.footer.as_deref());
@@ -51,7 +51,11 @@ pub fn normalize_to_rendered_book(
             markdown = strip_markdown_images(markdown);
         }
 
-        page_markdown.push(markdown.trim().to_owned());
+        let trimmed = markdown.trim();
+        if !trimmed.is_empty() {
+            let marker = page_break_marker(position + 1, &page_label(page));
+            page_markdown.push(format!("{marker}\n\n{trimmed}"));
+        }
     }
 
     let mut notes = FootnoteStore::new();
@@ -384,6 +388,41 @@ fn decode_ocr_image_base64(encoded: &str) -> std::result::Result<Vec<u8>, base64
     } else {
         BASE64.decode(payload)
     }
+}
+
+fn page_label(page: &OcrPage) -> String {
+    let footer = page
+        .footer
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| is_simple_page_label(value));
+    footer
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| (page.index + 1).to_string())
+}
+
+fn is_simple_page_label(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 12
+        && (value.chars().all(|ch| ch.is_ascii_digit())
+            || value.chars().all(|ch| {
+                matches!(
+                    ch.to_ascii_lowercase(),
+                    'i' | 'v' | 'x' | 'l' | 'c' | 'd' | 'm'
+                )
+            }))
+}
+
+fn page_break_marker(position: usize, label: &str) -> String {
+    format!(
+        "<span epub:type=\"pagebreak\" role=\"doc-pagebreak\" id=\"page-{position:03}\" aria-label=\"{}\"></span>",
+        xml_escape(label)
+    )
+}
+
+fn is_page_break_marker_line(line: &str) -> bool {
+    line.trim_start()
+        .starts_with("<span epub:type=\"pagebreak\"")
 }
 
 fn strip_header_footer(mut markdown: String, header: Option<&str>, footer: Option<&str>) -> String {
@@ -828,7 +867,7 @@ fn split_into_chapters(markdown: &str) -> Vec<(String, String)> {
 
     let heading_candidates = collect_heading_candidates(&lines);
     let selected = choose_split_boundaries(&heading_candidates);
-    let boundaries = if selected.is_empty() {
+    let mut boundaries = if selected.is_empty() {
         collect_chapter_line_boundaries(&lines)
             .into_iter()
             .map(PreparedBoundary::from_plain)
@@ -840,6 +879,12 @@ fn split_into_chapters(markdown: &str) -> Vec<(String, String)> {
     if boundaries.is_empty() {
         return vec![(String::from("Document"), markdown.trim().to_owned())];
     }
+
+    boundaries.sort_by_key(|boundary| boundary.start_line);
+    for boundary in &mut boundaries {
+        boundary.start_line = pagebreak_start(&lines, boundary.start_line);
+    }
+    boundaries.dedup_by_key(|boundary| boundary.start_line);
 
     let mut chapters: Vec<(String, String)> = Vec::new();
 
@@ -873,6 +918,25 @@ fn split_into_chapters(markdown: &str) -> Vec<(String, String)> {
     }
 
     chapters
+}
+
+fn pagebreak_start(lines: &[&str], start_line: usize) -> usize {
+    let mut start = start_line;
+    loop {
+        if start >= 2
+            && lines[start - 1].trim().is_empty()
+            && is_page_break_marker_line(lines[start - 2])
+        {
+            start -= 2;
+            continue;
+        }
+        if start >= 1 && is_page_break_marker_line(lines[start - 1]) {
+            start -= 1;
+            continue;
+        }
+        break;
+    }
+    start
 }
 
 #[derive(Debug, Clone)]
@@ -1494,9 +1558,10 @@ fn xml_escape(input: &str) -> String {
 mod tests {
     use super::{
         apply_image_descriptions, decode_ocr_image_base64, extract_images, is_rtl_language,
-        make_xhtml_compatible, normalize_scene_breaks, render_markdown_to_html,
-        replace_image_placeholders, replace_table_placeholders, replace_table_reference,
-        resolve_comic_page_image_path, split_into_chapters, wrap_xhtml_document,
+        is_simple_page_label, make_xhtml_compatible, normalize_scene_breaks, page_break_marker,
+        render_markdown_to_html, replace_image_placeholders, replace_table_placeholders,
+        replace_table_reference, resolve_comic_page_image_path, split_into_chapters,
+        wrap_xhtml_document,
     };
     use crate::models::{OcrImage, OcrPage, OcrTable, TableFormat};
     use serde_json::json;
@@ -1786,6 +1851,31 @@ mod tests {
         let english = wrap_xhtml_document("Title", "en", "<p>text</p>");
         assert!(english.contains("xml:lang=\"en\" lang=\"en\""));
         assert!(!english.contains("dir=\"rtl\""));
+    }
+
+    #[test]
+    fn page_break_marker_moves_to_the_chapter_it_precedes() {
+        let markdown = format!(
+            "Intro\n\n{}\n\n# Chapter Two\n\nBody text.",
+            page_break_marker(2, "2")
+        );
+        let chapters = split_into_chapters(&markdown);
+        assert_eq!(chapters.len(), 2);
+        assert_eq!(chapters[0].0, "Introduction");
+        assert_eq!(chapters[0].1, "Intro");
+        assert_eq!(chapters[1].0, "Chapter Two");
+        assert!(chapters[1].1.starts_with(
+            "<span epub:type=\"pagebreak\" role=\"doc-pagebreak\" id=\"page-002\" aria-label=\"2\"></span>"
+        ));
+        assert!(chapters[1].1.contains("Body text."));
+    }
+
+    #[test]
+    fn simple_page_labels_accept_numbers_and_roman_numerals() {
+        assert!(is_simple_page_label("12"));
+        assert!(is_simple_page_label("iv"));
+        assert!(!is_simple_page_label("Seite 2 von 5"));
+        assert!(!is_simple_page_label(""));
     }
 
     #[test]

@@ -17,7 +17,20 @@ pub(crate) fn join_pages(pages: &[OcrPage], page_markdown: &mut [String]) -> Str
 
     for page in page_markdown.iter() {
         let mut blocks = split_blocks(page);
+        let mut page_markers = Vec::new();
+        while blocks
+            .first()
+            .is_some_and(|block| is_page_break_marker_block(block))
+        {
+            if let Some(marker) = blocks.first().cloned() {
+                page_markers.push(marker);
+            }
+            blocks.remove(0);
+        }
         if blocks.is_empty() {
+            if !page_markers.is_empty() {
+                output_blocks.extend(page_markers);
+            }
             continue;
         }
 
@@ -56,6 +69,7 @@ pub(crate) fn join_pages(pages: &[OcrPage], page_markdown: &mut [String]) -> Str
                     blocks = leading_floats;
                 }
                 output_blocks.append(&mut pending_footnotes);
+                output_blocks.extend(page_markers);
                 output_blocks.extend(blocks);
                 pending_footnotes = footnotes;
             }
@@ -63,6 +77,7 @@ pub(crate) fn join_pages(pages: &[OcrPage], page_markdown: &mut [String]) -> Str
                 let previous = output_blocks.pop().unwrap_or_default();
                 let next = blocks.remove(0);
                 output_blocks.push(apply_join(&previous, &next, decision));
+                output_blocks.extend(page_markers);
                 output_blocks.append(&mut pending_footnotes);
                 output_blocks.extend(leading_floats);
                 output_blocks.extend(blocks);
@@ -73,6 +88,11 @@ pub(crate) fn join_pages(pages: &[OcrPage], page_markdown: &mut [String]) -> Str
 
     output_blocks.extend(pending_footnotes);
     output_blocks.join("\n\n")
+}
+
+fn is_page_break_marker_block(block: &str) -> bool {
+    let trimmed = block.trim();
+    trimmed.starts_with("<span epub:type=\"pagebreak\"") && trimmed.ends_with("</span>")
 }
 
 fn collect_document_words(pages: &[String]) -> HashSet<String> {
