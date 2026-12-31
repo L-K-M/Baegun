@@ -4,6 +4,7 @@ mod cbz;
 mod epub;
 mod errors;
 mod language;
+mod line_layout;
 mod metadata;
 mod mistral;
 mod models;
