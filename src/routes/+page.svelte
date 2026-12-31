@@ -136,6 +136,7 @@
   let outputDropElement: HTMLElement | null = null;
   let windowScaleFactor = 1;
   let activeJobPath: string | null = null;
+  let lastFinishedOutputPath = '';
   let cancelRequested = false;
   let settingsLoaded = false;
   let backgroundAnnouncement = '';
@@ -161,22 +162,13 @@
   $: missingApiKey = !apiKeyStatus.configured;
   $: pendingPdfCount = jobs.filter((job) => job.status === 'pending' && isPdf(job.path)).length;
   $: pendingPdfNeedsApiKey = missingApiKey && pendingPdfCount > 0;
-  $: missingOutputDir = outputDir.trim().length === 0;
-  $: convertDisabled = converting || pendingCount === 0 || pendingPdfNeedsApiKey || missingOutputDir;
-  $: openTargetDisabled = doneCount === 0 || missingOutputDir;
-  $: convertDisabledMessage = [
-    pendingPdfNeedsApiKey ? 'Set the API key in Settings for pending PDFs.' : '',
-    missingOutputDir ? 'Choose an output directory first.' : '',
-    !pendingPdfNeedsApiKey && !missingOutputDir && pendingCount === 0 ? 'Add at least one book first.' : ''
-  ]
-    .filter(Boolean)
-    .join('\n');
-  $: openTargetDisabledMessage = [
-    missingOutputDir ? 'Choose an output directory first.' : '',
-    !missingOutputDir && doneCount === 0 ? 'Convert at least one book first.' : ''
-  ]
-    .filter(Boolean)
-    .join('\n');
+  $: convertDisabled = converting || pendingCount === 0 || pendingPdfNeedsApiKey;
+  $: openTargetDisabled = doneCount === 0;
+  $: convertDisabledMessage = pendingPdfNeedsApiKey
+    ? 'Set the API key in Settings for pending PDFs.'
+    : '';
+  $: convertBlockedHint = pendingCount > 0 ? convertDisabledMessage : '';
+  $: openTargetDisabledMessage = doneCount === 0 ? 'Convert at least one book first.' : '';
 
   $: if (settingsLoaded) {
     persistSettings({
@@ -489,12 +481,17 @@
   }
 
   async function openTargetFolder() {
-    if (missingOutputDir || doneCount === 0) {
+    if (doneCount === 0) {
+      return;
+    }
+
+    const target = outputDir.trim().length > 0 ? outputDir.trim() : dirname(lastFinishedOutputPath);
+    if (!target) {
       return;
     }
 
     try {
-      await TauriService.openOutputFolder(outputDir.trim());
+      await TauriService.openOutputFolder(target);
     } catch (error) {
       notify(errorText(error, 'Unable to open the target folder.'), 'error');
     }
@@ -651,6 +648,21 @@
     return `${label}, ${unknown} page count${unknown === 1 ? '' : 's'} unavailable${knownPart}`;
   }
 
+  function dirname(path: string): string {
+    const trimmed = path.replace(/[\\/]+$/, '');
+    const index = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+    if (index < 0) {
+      return '.';
+    }
+    if (index === 0) {
+      return trimmed[0];
+    }
+    if (index === 2 && /^[A-Za-z]:[\\/]/.test(trimmed)) {
+      return trimmed.slice(0, 3);
+    }
+    return trimmed.slice(0, index);
+  }
+
   function removeJob(id: string) {
     if (converting) {
       return;
@@ -773,11 +785,6 @@
       return;
     }
 
-    if (missingOutputDir) {
-      errorMessage = 'Missing output directory. Choose a directory for EPUB output.';
-      return;
-    }
-
     const pending = jobs.filter((job) => job.status === 'pending');
     if (pending.length === 0) {
       notify('Queue is empty.', 'info');
@@ -813,7 +820,8 @@
       updateJob(job.id, { status: 'running', message: undefined });
       statusMessage = `Converting ${basename(job.path)}...`;
 
-      const outputPath = deriveOutputPath(outputDir.trim(), job.path, usedOutputs);
+      const outputRoot = outputDir.trim().length > 0 ? outputDir.trim() : dirname(job.path);
+      const outputPath = deriveOutputPath(outputRoot, job.path, usedOutputs);
       usedOutputs.add(outputPath.toLowerCase());
 
       const request: ConvertRequest = {
@@ -830,11 +838,7 @@
 
       try {
         const result = await TauriService.convertBook(request);
-        const warnings = result.warnings ?? [];
-        const warningSummary =
-          warnings.length > 0
-            ? `; ${warnings.length} warning${warnings.length === 1 ? '' : 's'}: ${warnings[0]}${warnings.length > 1 ? ` (+${warnings.length - 1} more)` : ''}`
-            : '';
+        lastFinishedOutputPath = result.output_path;
         updateJob(job.id, {
           status: 'done',
           outputPath: result.output_path,
@@ -1114,7 +1118,7 @@
               aria-label="Output directory drop target"
               bind:this={outputDropElement}
             >
-              <TextInput bind:value={outputDir} placeholder="/Users/name/Books" ariaLabel="Output directory" />
+              <TextInput bind:value={outputDir} placeholder="Next to each book" ariaLabel="Output directory" />
               <Button onclick={chooseOutputDirectory}>Choose</Button>
             </div>
           </label>
@@ -1122,7 +1126,10 @@
 
         <div class="settings-footer">
           <div class="queue-meta">
-            Pending: {pendingCount} · Done: {doneCount}{failedCount > 0 ? ` · Failed: ${failedCount}` : ''}
+            <div>Pending: {pendingCount} · Done: {doneCount}{failedCount > 0 ? ` · Failed: ${failedCount}` : ''}</div>
+            {#if convertBlockedHint}
+              <div class="convert-hint">{convertBlockedHint}</div>
+            {/if}
           </div>
           <div class="settings-footer-actions">
             <BalloonHelp message={openTargetDisabled ? openTargetDisabledMessage : ''} position="top" delay={250}>
@@ -1412,12 +1419,20 @@
   }
 
   .queue-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
     color: #444;
   }
 
   .estimate-line {
     margin: 0;
     color: #333;
+  }
+
+  .convert-hint {
+    color: #333;
+    white-space: pre-line;
   }
 
   .convert-button-content {
