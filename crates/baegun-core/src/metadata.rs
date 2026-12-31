@@ -9,12 +9,13 @@ pub fn resolve_book_metadata(
     pdf_bytes: &[u8],
     ocr_payload: &MistralOcrResponse,
     cache_key: &str,
+    warnings: &mut Vec<String>,
 ) -> BookMetadata {
     let pdf_metadata = extract_pdf_metadata(pdf_bytes);
     let cover_metadata = infer_ocr_cover_metadata(ocr_payload);
     let needs_llm = missing_metadata(cfg, &pdf_metadata, &cover_metadata);
     let llm_metadata = if needs_llm {
-        resolve_llm_metadata(cfg, ocr_payload, cache_key)
+        resolve_llm_metadata(cfg, ocr_payload, cache_key, warnings)
     } else {
         None
     };
@@ -33,13 +34,24 @@ fn resolve_llm_metadata(
     cfg: &ConvertConfig,
     ocr_payload: &MistralOcrResponse,
     cache_key: &str,
+    warnings: &mut Vec<String>,
 ) -> Option<BookMetadata> {
     if let Some(cached) = cache::load_cached_metadata(cfg, cache_key) {
         return Some(cached);
     }
 
     let generated = mistral::generate_book_metadata(cfg, ocr_payload).ok()?;
-    let _ = cache::store_cached_metadata(cfg, cache_key, &generated);
+    match cache::store_cached_metadata(cfg, cache_key, &generated) {
+        Ok(outcome) => {
+            if let Some(warning) = cache::eviction_warning(&outcome.evicted) {
+                warnings.push(warning);
+            }
+        }
+        Err(error) => warnings.push(format!(
+            "The generated metadata could not be cached ({}).",
+            error.message
+        )),
+    }
     Some(generated)
 }
 

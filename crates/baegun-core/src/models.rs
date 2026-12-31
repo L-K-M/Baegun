@@ -193,6 +193,7 @@ pub struct ConvertSummary {
     pub chapters: usize,
     pub images: usize,
     pub cache_hit: bool,
+    pub warnings: Vec<String>,
     pub validation: Option<ValidationResult>,
 }
 
