@@ -186,9 +186,26 @@ pub struct ValidationResult {
     pub raw_output: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteCleanupStatus {
+    #[default]
+    NotUploaded,
+    Kept,
+    Deleted,
+    Failed,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RemoteCleanup {
+    pub status: RemoteCleanupStatus,
+    pub file_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ConvertSummary {
     pub output_path: PathBuf,
+    pub remote_cleanup: RemoteCleanup,
     pub pages_processed: usize,
     pub chapters: usize,
     pub images: usize,

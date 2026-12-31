@@ -7,6 +7,7 @@ mod mistral;
 mod models;
 mod normalize;
 mod output;
+mod remote;
 mod validate;
 
 pub use cache::{
@@ -16,8 +17,8 @@ pub use cache::{
 pub use errors::{BaegunError, ErrorKind, Result};
 pub use models::{
     BookMetadata, ConvertConfig, ConvertProgress, ConvertStage, ConvertSummary, MistralOcrResponse,
-    OcrImage, OcrPage, OcrTable, PageProgressionDirection, SourceFormat, TableFormat,
-    ValidationResult,
+    OcrImage, OcrPage, OcrTable, PageProgressionDirection, RemoteCleanup, RemoteCleanupStatus,
+    SourceFormat, TableFormat, ValidationResult,
 };
 
 use sha2::{Digest, Sha256};
@@ -162,36 +163,38 @@ where
 
     let mut warnings = Vec::new();
     let cache_key = cache::compute_cache_key(cfg, &pdf_bytes);
-    let (ocr_payload, cache_hit) = if let Some(cached) = cache::load_cached_ocr(cfg, &cache_key)? {
-        emit_progress(
-            &mut on_progress,
-            ConvertStage::Ocr,
-            2,
-            total_steps,
-            "Using cached OCR payload",
-            Some(true),
-        );
-        (cached, true)
-    } else {
-        let source_filename = cfg
-            .input_pdf
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("document.pdf");
+    let (ocr_payload, cache_hit, remote_cleanup, warnings) =
+        if let Some(cached) = cache::load_cached_ocr(cfg, &cache_key)? {
+            emit_progress(
+                &mut on_progress,
+                ConvertStage::Ocr,
+                2,
+                total_steps,
+                "Using cached OCR payload",
+                Some(true),
+            );
+            (cached, true, RemoteCleanup::default(), Vec::new())
+        } else {
+            let source_filename = cfg
+                .input_pdf
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("document.pdf");
 
-        emit_progress(
-            &mut on_progress,
-            ConvertStage::Ocr,
-            2,
-            total_steps,
-            "Uploading PDF and running Mistral OCR",
-            Some(false),
-        );
+            emit_progress(
+                &mut on_progress,
+                ConvertStage::Ocr,
+                2,
+                total_steps,
+                "Uploading PDF and running Mistral OCR",
+                Some(false),
+            );
 
-        let fresh = mistral::run_mistral_ocr(cfg, &pdf_bytes, source_filename)?;
-        store_fresh_ocr_cache(cfg, &cache_key, &fresh, &mut warnings);
-        (fresh, false)
-    };
+            let outcome = mistral::run_mistral_ocr(cfg, &pdf_bytes, source_filename)?;
+            store_fresh_ocr_cache(cfg, &cache_key, &outcome.payload, &mut warnings);
+            warnings.extend(outcome.warnings);
+            (outcome.payload, false, outcome.cleanup, warnings)
+        };
 
     if let Some(debug_dir) = &cfg.debug_dir {
         fs::create_dir_all(debug_dir).map_err(|error| {
@@ -289,6 +292,7 @@ where
 
     let summary = ConvertSummary {
         output_path: cfg.output_epub.clone(),
+        remote_cleanup,
         pages_processed: ocr_payload.pages.len(),
         chapters: rendered.chapters.len(),
         images: rendered.images.len(),
@@ -374,6 +378,7 @@ where
     )?;
     let summary = ConvertSummary {
         output_path: cfg.output_epub.clone(),
+        remote_cleanup: RemoteCleanup::default(),
         pages_processed,
         chapters: rendered.chapters.len(),
         images: rendered.images.len(),
