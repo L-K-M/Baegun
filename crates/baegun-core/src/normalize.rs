@@ -6,6 +6,7 @@ use crate::models::{
     PageProgressionDirection, RenderedBook, RenderedChapter, TableFormat,
 };
 use crate::notes::FootnoteStore;
+use crate::page_text::join_pages;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use pulldown_cmark::{html, Options, Parser};
@@ -50,12 +51,7 @@ pub fn normalize_to_rendered_book(
     notes.extract_from_pages(&mut page_markdown);
     notes.tokenize_references(&mut page_markdown);
 
-    let full_markdown = page_markdown
-        .iter()
-        .filter(|markdown| !markdown.trim().is_empty())
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .join("\n\n");
+    let full_markdown = join_pages(&pages, &mut page_markdown);
     let chapter_drafts = split_into_chapters(&full_markdown);
 
     if chapter_drafts.is_empty() {

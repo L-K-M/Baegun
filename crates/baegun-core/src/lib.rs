@@ -11,6 +11,7 @@ mod models;
 mod normalize;
 mod notes;
 mod output;
+mod page_text;
 mod pages;
 mod remote;
 mod service;
