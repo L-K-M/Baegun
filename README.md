@@ -124,7 +124,8 @@ Validation runs `epubcheck` with a timeout (default 120 seconds, `--epubcheck-ti
 - Use **Add Books** or drag and drop to queue PDF and CBZ files.
 - Open `Settings...` to set your Mistral API key and conversion toggles (`Include images`, `PDF comic mode`, `Run epubcheck`). The API key is required only while pending PDFs exist.
 - Desktop PDF conversions store OCR cache files in the operating system's app cache directory. CBZ conversion is local and emits no OCR/cache progress stage. Cache write failures are reported as warnings while the converted book is kept.
-- When `Run epubcheck` is enabled, the desktop app resolves `epubcheck` from `PATH`, bundled resources, common Homebrew/MacPorts locations, or `EPUBCHECK_BIN`.
+- When `Run epubcheck` is enabled, the desktop app resolves `epubcheck` from `PATH`, bundled resources, common Homebrew/MacPorts locations, or `EPUBCHECK_BIN`. The request cannot name an arbitrary validator program.
+- Desktop requests accept an existing PDF/CBZ source and an `.epub` target named after the source (with an optional numeric collision suffix) inside an existing directory. Cache files always stay in the app cache directory (a request may set `no_cache: true` to write and read nothing in it), no debug directory is written, and uploaded PDFs are always deleted after OCR; the request cannot choose cache/debug directories or retention settings.
 - `PDF comic mode` emits one image-first EPUB chapter per PDF page using OCR image payloads. CBZ always emits fixed-layout image pages.
 - The queue supports per-file removal, and the conversion progress modal supports canceling the remaining queue after the current file finishes.
 - Desktop completion and cancellation summaries count only files included in the current run, not results retained from earlier runs.

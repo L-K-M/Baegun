@@ -24,13 +24,9 @@ pub struct ConvertRequest {
     pub extract_footer: Option<bool>,
     pub include_images: Option<bool>,
     pub comic_mode: Option<bool>,
-    pub cache_dir: Option<String>,
     pub no_cache: Option<bool>,
     pub validate: Option<bool>,
-    pub epubcheck_bin: Option<String>,
-    pub keep_remote_file: Option<bool>,
     pub fail_on_warn: Option<bool>,
-    pub debug_dir: Option<String>,
     pub quiet: Option<bool>,
     pub verbose: Option<bool>,
 }
@@ -63,63 +59,32 @@ pub async fn convert_book(
     app: tauri::AppHandle,
     request: ConvertRequest,
 ) -> Result<ConvertResponse, String> {
-    let input_path = PathBuf::from(request.input_path.clone());
-    let output_path = request
-        .output_path
-        .map(PathBuf::from)
-        .unwrap_or_else(|| input_path.with_extension("epub"));
+    let (input_path, output_path) = crate::ipc_policy::validate_conversion_paths(
+        &PathBuf::from(&request.input_path),
+        request.output_path.as_deref().map(Path::new),
+    )?;
 
     let api_key = request
         .api_key
+        .clone()
         .or_else(|| env::var("MISTRAL_API_KEY").ok())
         .filter(|value| !value.trim().is_empty());
 
-    let table_format = request
-        .table_format
-        .as_deref()
-        .unwrap_or("html")
-        .parse::<TableFormat>()
-        .map_err(|error| format!("Invalid table format: {error}"))?;
+    let cache_dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|error| format!("Failed resolving app cache directory: {error}"))?;
 
-    let comic_mode = request.comic_mode.unwrap_or(false);
+    let epubcheck_bin = resolve_epubcheck_bin(&app);
 
-    let cache_dir = match request.cache_dir.as_deref().map(str::trim) {
-        Some(cache_dir) if !cache_dir.is_empty() => PathBuf::from(cache_dir),
-        _ => app
-            .path()
-            .app_cache_dir()
-            .map_err(|error| format!("Failed resolving app cache directory: {error}"))?,
-    };
-
-    let epubcheck_bin = resolve_epubcheck_bin(&app, request.epubcheck_bin.as_deref());
-
-    let cfg = ConvertConfig {
-        input_pdf: input_path,
-        output_epub: output_path,
+    let cfg = build_convert_config(
+        request,
+        input_path,
+        output_path,
         api_key,
-        model: request
-            .model
-            .unwrap_or_else(|| String::from("mistral-ocr-latest")),
-        title: request.title,
-        author: request.author,
-        language: request.language.unwrap_or_else(|| String::from("en")),
-        publisher: request.publisher,
-        table_format,
-        extract_header: request.extract_header.unwrap_or(true),
-        extract_footer: request.extract_footer.unwrap_or(true),
-        include_images: request.include_images.unwrap_or(true) || comic_mode,
-        comic_mode,
         cache_dir,
-        no_cache: request.no_cache.unwrap_or(false),
-        validate: request.validate.unwrap_or(false),
         epubcheck_bin,
-        epubcheck_timeout_secs: baegun_core::DEFAULT_EPUBCHECK_TIMEOUT_SECS,
-        keep_remote_file: request.keep_remote_file.unwrap_or(false),
-        fail_on_warn: request.fail_on_warn.unwrap_or(false),
-        debug_dir: request.debug_dir.map(PathBuf::from),
-        quiet: request.quiet.unwrap_or(true),
-        verbose: request.verbose.unwrap_or(false),
-    };
+    )?;
 
     let progress_input_path = cfg.input_pdf.to_string_lossy().to_string();
     let progress_output_path = cfg.output_epub.to_string_lossy().to_string();
@@ -180,40 +145,101 @@ pub fn get_system_colors() -> Result<crate::system_colors::SystemColors, String>
     Ok(crate::system_colors::get_system_colors())
 }
 
-fn resolve_epubcheck_bin(app: &tauri::AppHandle, requested: Option<&str>) -> String {
-    let command = requested
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
-        .or_else(|| {
-            env::var("EPUBCHECK_BIN")
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-        })
-        .unwrap_or_else(|| String::from("epubcheck"));
+fn build_convert_config(
+    request: ConvertRequest,
+    input_path: PathBuf,
+    output_path: PathBuf,
+    api_key: Option<String>,
+    cache_dir: PathBuf,
+    epubcheck_bin: String,
+) -> Result<ConvertConfig, String> {
+    let table_format = request
+        .table_format
+        .as_deref()
+        .unwrap_or("html")
+        .parse::<TableFormat>()
+        .map_err(|error| format!("Invalid table format: {error}"))?;
 
-    if path_like_command(&command) {
-        return command;
-    }
+    let comic_mode = request.comic_mode.unwrap_or(false);
 
-    find_command(app, &command)
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or(command)
+    Ok(ConvertConfig {
+        input_pdf: input_path,
+        output_epub: output_path,
+        api_key,
+        model: request
+            .model
+            .unwrap_or_else(|| String::from("mistral-ocr-latest")),
+        title: request.title,
+        author: request.author,
+        language: request.language.unwrap_or_else(|| String::from("en")),
+        publisher: request.publisher,
+        table_format,
+        extract_header: request.extract_header.unwrap_or(true),
+        extract_footer: request.extract_footer.unwrap_or(true),
+        include_images: request.include_images.unwrap_or(true) || comic_mode,
+        comic_mode,
+        cache_dir,
+        no_cache: request.no_cache.unwrap_or(false),
+        validate: request.validate.unwrap_or(false),
+        epubcheck_bin,
+        epubcheck_timeout_secs: baegun_core::DEFAULT_EPUBCHECK_TIMEOUT_SECS,
+        keep_remote_file: false,
+        fail_on_warn: request.fail_on_warn.unwrap_or(false),
+        debug_dir: None,
+        quiet: request.quiet.unwrap_or(true),
+        verbose: request.verbose.unwrap_or(false),
+    })
 }
 
-fn find_command(app: &tauri::AppHandle, command: &str) -> Option<PathBuf> {
+fn resolve_epubcheck_bin(app: &tauri::AppHandle) -> String {
+    let env_override = env::var("EPUBCHECK_BIN")
+        .ok()
+        .filter(|value| !value.trim().is_empty());
+    let path_var = env::var_os("PATH");
+    let resource_dir = app.path().resource_dir().ok();
+    resolve_epubcheck_bin_for(
+        env_override.as_deref(),
+        resource_dir.as_deref(),
+        path_var.as_deref(),
+    )
+}
+
+fn resolve_epubcheck_bin_for(
+    env_override: Option<&str>,
+    resource_dir: Option<&Path>,
+    path_var: Option<&std::ffi::OsStr>,
+) -> String {
+    let command = env_override
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("epubcheck");
+
+    if path_like_command(command) {
+        return command.to_owned();
+    }
+
+    find_command(command, resource_dir, path_var)
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|| command.to_owned())
+}
+
+fn find_command(
+    command: &str,
+    resource_dir: Option<&Path>,
+    path_var: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
     let mut dirs = Vec::new();
     let mut seen = HashSet::new();
 
-    if let Some(path_var) = env::var_os("PATH") {
-        for dir in env::split_paths(&path_var) {
+    if let Some(path_var) = path_var {
+        for dir in env::split_paths(path_var) {
             push_unique_dir(&mut dirs, &mut seen, dir);
         }
     }
 
-    if let Ok(resource_dir) = app.path().resource_dir() {
+    if let Some(resource_dir) = resource_dir {
         push_unique_dir(&mut dirs, &mut seen, resource_dir.join("bin"));
-        push_unique_dir(&mut dirs, &mut seen, resource_dir);
+        push_unique_dir(&mut dirs, &mut seen, resource_dir.to_path_buf());
     }
 
     for dir in common_executable_dirs() {
@@ -280,5 +306,153 @@ fn command_names(command: &str) -> Vec<String> {
             }
         }
         names
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_convert_config, resolve_epubcheck_bin_for, ConvertRequest};
+    use sha2::{Digest, Sha256};
+    use std::ffi::OsString;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn environment_override_is_used_as_a_trusted_path() {
+        let resolved = resolve_epubcheck_bin_for(
+            Some("  /opt/custom/epubcheck  "),
+            None,
+            Some(&OsString::from("/nonexistent")),
+        );
+        assert_eq!(resolved, "/opt/custom/epubcheck");
+    }
+
+    #[test]
+    fn finds_epubcheck_on_path_and_in_resource_directory() {
+        let directory = tempfile::tempdir().expect("temporary directory should be created");
+        let fake = directory.path().join("epubcheck");
+        fs::write(&fake, b"#!/bin/sh\nexit 0\n").expect("fake validator should be written");
+
+        let path_var =
+            std::env::join_paths([directory.path()]).expect("path list should be joinable");
+        let from_path = resolve_epubcheck_bin_for(None, None, Some(&path_var));
+        assert_eq!(PathBuf::from(from_path), fake);
+
+        let path_var_other = std::env::join_paths([directory.path().join("empty")])
+            .expect("path list should be joinable");
+        let from_resources =
+            resolve_epubcheck_bin_for(None, Some(directory.path()), Some(&path_var_other));
+        assert_eq!(PathBuf::from(from_resources), fake);
+    }
+
+    #[test]
+    fn missing_epubcheck_falls_back_to_command_name() {
+        let directory = tempfile::tempdir().expect("temporary directory should be created");
+        let empty_path =
+            std::env::join_paths([directory.path()]).expect("path list should be joinable");
+        let resolved = resolve_epubcheck_bin_for(None, None, Some(&empty_path));
+        assert_eq!(resolved, "epubcheck");
+    }
+
+    fn cache_snapshot(directory: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut entries = fs::read_dir(directory)
+            .expect("cache directory should be readable")
+            .map(|entry| {
+                let entry = entry.expect("cache entry should be readable");
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let bytes = fs::read(entry.path()).expect("cache file should be readable");
+                (name, bytes)
+            })
+            .collect::<Vec<_>>();
+        entries.sort_by(|left, right| left.0.cmp(&right.0));
+        entries
+    }
+
+    fn test_cache_key(pdf_bytes: &[u8]) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(pdf_bytes);
+        hasher.update(b"mistral-ocr-latest");
+        hasher.update(b"html");
+        hasher.update(b"1");
+        hasher.update(b"1");
+        hasher.update(b"1");
+        hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
+        format!("{:x}", hasher.finalize())
+    }
+
+    fn request_from_json(value: serde_json::Value) -> ConvertRequest {
+        serde_json::from_value(value).expect("request JSON should deserialize")
+    }
+
+    #[test]
+    fn request_with_no_cache_writes_nothing_into_cache_folder() {
+        let directory = tempfile::tempdir().expect("temporary directory should be created");
+        let root = directory.path();
+        let cache_dir = root.join("cache");
+        fs::create_dir_all(&cache_dir).expect("cache directory should be created");
+        let input = root.join("book.pdf");
+        let output = root.join("book.epub");
+        let pdf_bytes = b"%PDF-1.4\n% no-cache request fixture\n";
+        fs::write(&input, pdf_bytes).expect("PDF fixture should be written");
+
+        let cache_path = cache_dir.join(format!("{}.ocr.json", test_cache_key(pdf_bytes)));
+        fs::write(
+            &cache_path,
+            r##"{"model":"mistral-ocr-latest","pages":[{"index":0,"markdown":"# Chapter One\n\nBody text.","images":[]}]}"##,
+        )
+        .expect("seeded cache should be written");
+        let before = cache_snapshot(&cache_dir);
+
+        let request = request_from_json(serde_json::json!({
+            "input_path": input.to_string_lossy(),
+            "output_path": output.to_string_lossy(),
+            "no_cache": true
+        }));
+        let cfg = build_convert_config(
+            request,
+            input.clone(),
+            output.clone(),
+            None,
+            cache_dir.clone(),
+            "epubcheck".to_string(),
+        )
+        .expect("request config should build");
+        assert!(cfg.no_cache);
+
+        let error = baegun_core::convert_to_epub(&cfg)
+            .expect_err("no_cache must ignore the seeded cache and fail without a key");
+        assert!(
+            error.message.contains("Missing API key"),
+            "{}",
+            error.message
+        );
+        assert_eq!(
+            cache_snapshot(&cache_dir),
+            before,
+            "no_cache request must not write into the cache folder"
+        );
+        assert!(!output.exists());
+
+        // The seeded payload is usable when caching is enabled; this would
+        // have succeeded and hidden the dropped no_cache field.
+        let request = request_from_json(serde_json::json!({
+            "input_path": input.to_string_lossy(),
+            "output_path": output.to_string_lossy(),
+            "no_cache": false
+        }));
+        let cfg = build_convert_config(
+            request,
+            input,
+            output.clone(),
+            None,
+            cache_dir.clone(),
+            "epubcheck".to_string(),
+        )
+        .expect("request config should build");
+        let summary = baegun_core::convert_to_epub(&cfg)
+            .expect("seeded cache should convert without an API key");
+        assert!(summary.cache_hit);
+        assert!(output.exists());
+        assert_eq!(cache_snapshot(&cache_dir), before);
     }
 }

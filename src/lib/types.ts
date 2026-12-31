@@ -22,13 +22,9 @@ export interface ConvertRequest {
   extract_footer?: boolean;
   include_images?: boolean;
   comic_mode?: boolean;
-  cache_dir?: string;
   no_cache?: boolean;
   validate?: boolean;
-  epubcheck_bin?: string;
-  keep_remote_file?: boolean;
   fail_on_warn?: boolean;
-  debug_dir?: string | null;
   quiet?: boolean;
   verbose?: boolean;
 }

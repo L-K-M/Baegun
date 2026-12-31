@@ -166,7 +166,7 @@ where
 
     let mut warnings = Vec::new();
     let cache_key = cache::compute_cache_key(cfg, &pdf_bytes);
-    let (ocr_payload, cache_hit, remote_cleanup, warnings) =
+    let (ocr_payload, cache_hit, remote_cleanup, mut warnings) =
         if let Some(cached) = cache::load_cached_ocr(cfg, &cache_key)? {
             emit_progress(
                 &mut on_progress,

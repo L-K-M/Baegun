@@ -438,7 +438,7 @@ fn delete_remote_file_once(
             is_retryable_status(status),
             BaegunError::api(format!(
                 "Mistral remote file cleanup failed ({status}): {}",
-                decode_api_error_message(&body)
+                service::decode_error_message(&body)
             )),
         ));
     }
