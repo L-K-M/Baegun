@@ -53,7 +53,6 @@ export interface ConvertResponse {
   warnings: string[];
   validation_warnings: number;
   validation_errors: number;
-  warnings: string[];
 }
 
 export type ConvertStage =

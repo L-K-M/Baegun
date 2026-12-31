@@ -32,6 +32,7 @@
   import { TauriService } from '#lib/tauri.ts';
   import { notifications } from '#lib/util/notifications.ts';
   import { WindowManager } from '#lib/windowManager.ts';
+  import UpdateNotice from '#lib/components/UpdateNotice.svelte';
 
   type SortColumn = 'file' | 'status' | 'output' | 'detail';
 
@@ -132,6 +133,7 @@
   let activeJobPath: string | null = null;
   let cancelRequested = false;
   let settingsLoaded = false;
+  let backgroundAnnouncement = '';
   let sortColumn: SortColumn = 'file';
   let sortDirection: 'asc' | 'desc' = 'asc';
   let inputEstimates: Record<string, InputEstimate> = {};
@@ -180,6 +182,21 @@
   }
 
   $: windowStyle = systemColors ? getSystem7WindowStyle(systemColors) : '';
+  $: documentTitle = converting
+    ? `Baegun — ${progressCurrent} of ${progressTotal}`
+    : backgroundAnnouncement
+      ? `Baegun — ${backgroundAnnouncement}`
+      : 'Baegun';
+
+  function notify(message: string, type: 'info' | 'success' | 'error' = 'info') {
+    // A result that lands while the window is in the background stays in the
+    // notice dock until the user has had a chance to see it.
+    notifications.add(message, type, windowFocused ? 5000 : 0);
+  }
+
+  function plural(count: number, singular: string): string {
+    return `${count} ${count === 1 ? singular : `${singular}s`}`;
+  }
 
   function handleConvertProgress(progress: ConvertProgressEvent) {
     if (!converting || !activeJobPath) {
@@ -290,6 +307,9 @@
 
     const unlistenFocus = appWindow.onFocusChanged(({ payload }) => {
       windowFocused = payload;
+      if (payload && backgroundAnnouncement) {
+        backgroundAnnouncement = '';
+      }
     });
 
     const unlistenProgress = TauriService.listenConvertProgress((progress) => {
@@ -430,7 +450,7 @@
     try {
       await openUrl(MISTRAL_API_KEYS_URL);
     } catch {
-      notifications.add('Unable to open the Mistral API keys page.', 'error');
+      notify('Unable to open the Mistral API keys page.', 'error');
     }
   }
 
@@ -442,7 +462,7 @@
     try {
       await openPath(outputDir.trim());
     } catch {
-      notifications.add('Unable to open the target folder.', 'error');
+      notify('Unable to open the target folder.', 'error');
     }
   }
 
@@ -455,7 +475,7 @@
         }
 
         outputDir = path;
-        notifications.add('Output directory set from dropped folder.', 'info');
+        notify('Output folder set from dropped folder.', 'info');
         return;
       } catch {
         continue;
@@ -512,7 +532,7 @@
     }
 
     if (added > 0) {
-      notifications.add(`Added ${added} book(s) to queue.`, 'info');
+      notify(`Added ${plural(added, 'book')} to queue.`, 'info');
       void refreshInputEstimates();
     }
   }
@@ -627,13 +647,14 @@
 
     const pending = jobs.filter((job) => job.status === 'pending');
     if (pending.length === 0) {
-      notifications.add('Queue is empty.', 'info');
+      notify('Queue is empty.', 'info');
       return;
     }
     const runJobIds = new Set(pending.map((job) => job.id));
 
     converting = true;
     cancelRequested = false;
+    backgroundAnnouncement = '';
     showProgressModal = true;
     errorMessage = '';
     progressCurrent = 0;
@@ -711,27 +732,34 @@
       activeJobPath = null;
     }
 
-    const canceled = cancelRequested;
     const runJobs = jobs.filter((job) => runJobIds.has(job.id));
     const pendingRemaining = runJobs.filter((job) => job.status === 'pending').length;
     const failures = runJobs.filter((job) => job.status === 'error').length;
     const successes = runJobs.filter((job) => job.status === 'done').length;
+    const canceled = cancelRequested && pendingRemaining > 0;
 
     if (canceled) {
       if (failures > 0) {
-        errorMessage = `${failures} conversion(s) failed before cancel.`;
-        notifications.add(
-          `Canceled with ${successes} succeeded, ${failures} failed, ${pendingRemaining} pending.`,
+        errorMessage = `${plural(failures, 'book')} failed to convert before stopping.`;
+        notify(
+          `Stopped with ${plural(successes, 'book')} converted, ${failures} failed, ${pendingRemaining} still queued.`,
           'error'
         );
       } else {
-        notifications.add(`Canceled with ${successes} succeeded and ${pendingRemaining} pending.`, 'info');
+        notify(`Stopped after ${plural(successes, 'book')}; ${pendingRemaining} still queued.`, 'info');
       }
     } else if (failures > 0) {
-      errorMessage = `${failures} conversion(s) failed.`;
-      notifications.add(`${successes} succeeded, ${failures} failed.`, 'error');
+      errorMessage = `${plural(failures, 'book')} failed to convert.`;
+      notify(`${plural(successes, 'book')} converted, ${failures} failed.`, 'error');
     } else {
-      notifications.add(`Converted ${successes} file(s).`, 'success');
+      notify(`Converted ${plural(successes, 'book')}.`, 'success');
+    }
+
+    if (!windowFocused) {
+      backgroundAnnouncement =
+        failures > 0
+          ? `${plural(successes, 'book')} converted, ${failures} failed`
+          : `${plural(successes, 'book')} ready`;
     }
 
     activeJobPath = null;
@@ -840,9 +868,13 @@
   }
 </script>
 
+<svelte:head>
+  <title>{documentTitle}</title>
+</svelte:head>
+
 <div class="window-frame s7-root" class:window-unfocused={!windowFocused} style={windowStyle}>
   <TitleBar
-    title="Baegun"
+    title={documentTitle}
     focused={windowFocused}
     closable
     shadeable
@@ -852,8 +884,9 @@
     ondragstart={handleWindowDrag}
   />
 
+  <UpdateNotice />
+
   {#if !isWindowShaded}
-    <Notification notifications={$notifications} ondismiss={(id) => notifications.remove(id)} />
 
     {#if errorMessage}
       <ErrorBanner message={errorMessage} onclose={() => (errorMessage = '')} />
@@ -911,6 +944,12 @@
           <p class="estimate-line">{estimateSummary}</p>
         {/if}
       </section>
+
+      {#if $notifications.length > 0}
+        <div class="notice-dock">
+          <Notification notifications={$notifications} ondismiss={(id) => notifications.remove(id)} />
+        </div>
+      {/if}
 
       <section class="settings-panel">
         <div class="settings-row">
@@ -1086,6 +1125,29 @@
   .window-frame :global(.notification.error),
   .window-frame :global(.notification.info) {
     border-left: 2px solid var(--system7-color-ink, #000);
+  }
+
+  .notice-dock {
+    isolation: isolate;
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .notice-dock :global(.notification) {
+    position: static;
+    right: auto;
+    bottom: auto;
+    max-width: none;
+    width: auto;
+    pointer-events: auto;
+    border: 1px solid var(--system7-color-ink, #000);
+    border-left: 2px solid var(--system7-color-ink, #000);
+    border-radius: 0;
+    box-shadow: none;
+    padding: 6px 8px;
+    animation: none;
   }
 
   .app-content {
