@@ -336,8 +336,32 @@ fn join_decision(previous: &str, next: &str, document_words: &HashSet<String>) -
         || next_char.is_numeric()
         || (next_char.is_alphabetic() && !next_char.is_uppercase() && !next_char.is_lowercase())
         || starts_with_english_i_pronoun(next);
+    let next_word = next
+        .trim_start()
+        .trim_start_matches(['*', '_', '"', '“', '\'', '‘'])
+        .split_whitespace()
+        .next()
+        .unwrap_or("");
+    let next_is_label = next_word.ends_with(':');
+    let previous_letters = previous
+        .chars()
+        .filter(|character| character.is_alphabetic())
+        .collect::<Vec<_>>();
+    let previous_is_title = previous_letters.len() >= 4
+        && previous_letters.iter().all(|character| !character.is_lowercase())
+        && previous_letters.iter().any(|character| character.is_uppercase());
+    let uppercase_continuation = next_char.is_uppercase()
+        && last_char.is_alphabetic()
+        && last_char != ','
+        && !next_is_label
+        && !previous_is_title;
 
-    if !(strong_always || comma_with_long_paragraph || next_continues || long_unfinished) {
+    if !(strong_always
+        || comma_with_long_paragraph
+        || next_continues
+        || long_unfinished
+        || uppercase_continuation)
+    {
         return JoinDecision::None;
     }
 
@@ -931,6 +955,83 @@ mod tests {
             .find("several things of this sort")
             .expect("sentence joined");
         assert!(footnote_pos > sentence_pos);
+    }
+
+    #[test]
+    fn joins_uppercase_names_and_dialogue_when_the_sentence_is_unfinished() {
+        let pages = vec![page(0, "", None, None), page(1, "", None, None)];
+        let joined = join(
+            &pages,
+            &[
+                "this six-inch chapter is the stoneless grave of",
+                "Bulkington. Let me only say that it fared with him.",
+            ],
+        );
+        assert!(
+            joined.contains("grave of Bulkington."),
+            "{joined}"
+        );
+
+        let joined = join(
+            &pages,
+            &[
+                "a voice she had never heard before, \"Sure then",
+                "I'm here! Digging for apples, yer honour!\"",
+            ],
+        );
+        assert!(joined.contains("Sure then I'm here!"), "{joined}");
+    }
+
+    #[test]
+    fn joins_caseless_scripts_but_keeps_terminal_japanese_sentences_apart() {
+        let pages = vec![page(0, "", None, None), page(1, "", None, None)];
+        let joined = join(
+            &pages,
+            &[
+                "هي نتيجة اندماج عدد كبير من الخلايا بطريقة معقّدة وشديدة",
+                "الدقّة. فالكائن البشري الراشد مؤلّف من نحو مليون مليار خليّة.",
+            ],
+        );
+        assert!(joined.contains("وشديدة الدقّة."), "{joined}");
+
+        let joined = join(
+            &pages,
+            &[
+                "あらゆる俗界の寵児よりも幸福である。",
+                "世に住むこと二十年にして、住むに甲斐ある世と知った。",
+            ],
+        );
+        assert!(joined.contains("幸福である。\n\n世に住む"), "{joined}");
+    }
+
+    #[test]
+    fn joins_split_cjk_text_without_a_latin_space() {
+        let pages = vec![page(0, "", None, None), page(1, "", None, None)];
+        let joined = join(&pages, &["山路を登りながら、こう考え", "た。次の文へ進む。"]);
+        assert!(joined.contains("こう考えた。"), "{joined}");
+        assert!(!joined.contains("こう考え た。"), "{joined}");
+    }
+
+    #[test]
+    fn does_not_join_title_matter_or_verse_from_punctuation_alone() {
+        let pages = vec![page(0, "", None, None), page(1, "", None, None)];
+        let joined = join(
+            &pages,
+            &[
+                "# ALICE'S ADVENTURES\n\n![img-0.jpeg](img-0.jpeg)\n\nWITH ILLUSTRATIONS BY ARTHUR RACKHAM",
+                "*This edition was first published in the United Kingdom in 1907.*",
+            ],
+        );
+        assert!(joined.contains("RACKHAM\n\n*This edition"), "{joined}");
+
+        let joined = join(
+            &pages,
+            &[
+                "Die, anstatt durch weise Lehren\nSich zum Guten zu bekehren,",
+                "Oftmals noch darüber lachten\nUnd sich heimlich lustig machten.",
+            ],
+        );
+        assert!(joined.contains("bekehren,\n\nOftmals"), "{joined}");
     }
 
     #[test]

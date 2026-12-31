@@ -72,7 +72,7 @@ src-tauri/       Tauri host + Rust command bridge
 ```text
 PDF
  -> Mistral OCR (files upload + OCR endpoint)
- -> normalization (headers/footers, placeholders, images, tables)
+ -> normalization (headers/footers, placeholders, images, tables, page-boundary stitching)
  -> chapter segmentation (H1 boundaries)
  -> markdown -> HTML -> XHTML
  -> EPUB 3 zip packaging in destination-directory temporary file
@@ -130,6 +130,7 @@ Key modules:
 - `cache.rs`: `.baegun-cache` SHA256-keyed OCR payload cache
 - `cbz.rs`: safe local CBZ inspection, ComicInfo parsing, image validation/order, and fixed-layout rendering
 - `normalize.rs`: placeholder replacement, chapterization, XHTML rendering
+- `page_stitch.rs`: conservative joining of text split across PDF page boundaries
 - `epub.rs`: EPUB packaging (zip + `content.opf` + `nav.xhtml`)
 - `validate.rs`: optional `epubcheck` execution with a bounded timeout, bounded output capture, process-tree termination on timeout, and structured diagnostic counts (summary line or diagnostic prefixes, never substring matches)
 
