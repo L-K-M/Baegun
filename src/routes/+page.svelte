@@ -36,10 +36,10 @@
   type SortColumn = 'file' | 'status' | 'output' | 'detail';
 
   const tableColumns = [
-    { key: 'file', label: 'File', width: '32%', sortable: true },
-    { key: 'status', label: 'Status', width: '12%', sortable: true },
-    { key: 'output', label: 'Output', width: '28%', sortable: true },
-    { key: 'detail', label: 'Details', width: '22%', sortable: true },
+    { key: 'file', label: 'File', width: '28%', sortable: true },
+    { key: 'status', label: 'Status', width: '11%', sortable: true },
+    { key: 'output', label: 'Output', width: '29%', sortable: true },
+    { key: 'detail', label: 'Details', width: '26%', sortable: true },
     { key: 'remove', label: '', width: '6%', align: 'right' as const, sortable: false }
   ];
 
@@ -1071,8 +1071,10 @@
     --system7-color-success: #000;
     --system7-color-error: #000;
     --system7-color-info: #000;
+    box-sizing: border-box;
     width: 100vw;
     height: 100vh;
+    overflow: hidden;
     background: #fff;
     border: 1px solid #000;
     box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.2);
@@ -1105,7 +1107,11 @@
   }
 
   .file-panel {
-    flex: 1;
+    flex: 1 1 0;
+  }
+
+  .settings-panel {
+    flex: 0 0 auto;
   }
 
   .panel-header {
@@ -1211,19 +1217,19 @@
   }
 
   .col-file {
-    width: 32%;
-  }
-
-  .col-status {
-    width: 12%;
-  }
-
-  .col-output {
     width: 28%;
   }
 
+  .col-status {
+    width: 11%;
+  }
+
+  .col-output {
+    width: 29%;
+  }
+
   .col-detail {
-    width: 22%;
+    width: 26%;
   }
 
   .col-remove {
@@ -1366,28 +1372,42 @@
     gap: 8px;
   }
 
-  @media (max-width: 900px) {
+  @media (max-width: 700px) {
+    .panel-header,
+    .settings-row,
     .settings-footer,
     .settings-footer-actions,
-    .settings-row,
-    .panel-header,
     .header-actions,
     .settings-dialog-toggle-row {
-      flex-direction: column;
+      flex-wrap: wrap;
+    }
+
+    .panel-header,
+    .settings-row,
+    .settings-footer {
       align-items: flex-start;
     }
 
-    .path-row {
-      grid-template-columns: 1fr;
+    .output-dir-field {
+      flex: 0 0 auto;
+      width: 100%;
+      min-width: 0;
     }
 
-    .col-status,
+    .path-row {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    .col-status {
+      width: 14%;
+    }
+
     .col-detail {
-      width: 18%;
+      width: 23%;
     }
 
     .col-remove {
-      width: 10%;
+      width: 8%;
     }
   }
 </style>
