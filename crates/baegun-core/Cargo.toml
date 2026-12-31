@@ -12,6 +12,7 @@ flate2.workspace = true
 image.workspace = true
 jpeg-decoder.workspace = true
 oxilangtag.workspace = true
+lopdf.workspace = true
 png.workspace = true
 pulldown-cmark.workspace = true
 quick-xml.workspace = true

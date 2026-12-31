@@ -17,7 +17,7 @@ No Python runtime or Tk GUI remains in the main architecture.
 
 ## Notes
 
-- PDF content is uploaded to Mistral OCR when cache is missed.
+- PDF content is uploaded to Mistral OCR when cache is missed, except PDF comic mode when every page is one upright full-page embedded JPEG (`DCTDecode`) or 8-bit RGB/gray `FlateDecode` image with nothing else visible on it (only white or covered painting before the image; no visible text, paths, shading, inline images, other images or form XObjects after it; no masks, non-identity `Decode` array, rotation or visible annotation appearance), which is converted locally without upload, cache, or API key.
 - CBZ content is converted locally without Mistral, OCR, extraction, or cache use.
 - OCR payloads are cached under `.baegun-cache` by default in a private directory with atomic writes, no default size limit (optional `BAEGUN_CACHE_MAX_BYTES` with eviction warnings), and `baegun cache stats|list|clear` management; corrupt entries are misses and left in place, and a failed cache write is a warning after paid OCR.
 - A scene break written as three star-only lines is normalized to a thematic break instead of three empty list items.
@@ -81,6 +81,12 @@ PDF
  -> optional epubcheck validation of temporary EPUB
  -> atomic destination publication
 
+PDF --comic (local scan path)
+ -> lopdf page tree/resources/content matrix check
+ -> full-page embedded DCTDecode JPEG or FlateDecode 8-bit RGB/gray image per page
+ -> reject other visible painting, forms, visible annotation appearances, masks, rotation and non-identity Decode
+ -> fixed-layout EPUB shared with CBZ; otherwise fall back to OCR comic mode
+
 CBZ
  -> extension/signature validation
  -> bounded in-place ZIP inspection and CRC-checked reads
@@ -131,6 +137,7 @@ Key modules:
 - `metadata.rs`: PDF metadata extraction (byte-level UTF-16/UTF-8/PDFDocEncoding Info strings, balanced literal parentheses, XML-safe filtering) + metadata merge + optional LLM enrichment
 - `cache.rs`: `.baegun-cache` SHA256-keyed OCR payload cache
 - `cbz.rs`: safe local CBZ inspection, ComicInfo parsing, image validation/order, and fixed-layout rendering
+- `pdf_comic.rs`: local extraction of full-page images from scanned PDF comic mode
 - `normalize.rs`: placeholder replacement, chapterization, XHTML rendering; OCR comic mode chooses the largest mapped image with a payload on the current page. A Markdown path alone cannot replace a text or blank page.
 - `page_text.rs`: conservative joining of text split across PDF page boundaries
 - `epub.rs`: EPUB packaging (zip + `content.opf` + `nav.xhtml`)

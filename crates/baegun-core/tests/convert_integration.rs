@@ -1110,6 +1110,440 @@ fn corrupt_zip_entry_crc(path: &PathBuf, target: &str) {
     panic!("ZIP central directory entry '{target}' was not found");
 }
 
+#[test]
+fn pdf_comic_reads_full_page_flate_image_without_api_key() {
+    use base64::engine::general_purpose::STANDARD as BASE64;
+    use base64::Engine;
+
+    let workspace = TestWorkspace::new("pdf-comic-flate");
+    let input_pdf = workspace.path("input/scan.pdf");
+    let output_epub = workspace.path("output/scan.epub");
+    fs::create_dir_all(input_pdf.parent().expect("input parent should exist"))
+        .expect("input directory should be created");
+
+    let width = 4_u32;
+    let height = 6_u32;
+    let mut pixels = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            pixels.extend_from_slice(&[(x * 60) as u8, (y * 40) as u8, 120]);
+        }
+    }
+    let compressed = zlib_stored(&pixels);
+    let pdf = image_pdf(&[PdfImagePage {
+        filter: "FlateDecode",
+        color_space: "DeviceRGB",
+        width,
+        height,
+        image: &compressed,
+        matrix: "4 0 0 6 0 0",
+    }]);
+    fs::write(&input_pdf, &pdf).expect("PDF fixture should be written");
+
+    let mut cfg = fixture_config(input_pdf, output_epub.clone(), workspace.path("cache"));
+    cfg.comic_mode = true;
+    cfg.no_cache = true;
+    cfg.api_key = None;
+    let mut messages = Vec::new();
+    let summary = convert_pdf_to_epub_with_progress(&cfg, |progress| {
+        messages.push(progress.message.clone());
+    })
+    .expect("local PDF comic extraction should not need an API key");
+    assert_eq!(summary.pages_processed, 1);
+    assert_eq!(summary.chapters, 1);
+    assert_eq!(summary.images, 1);
+    assert!(!summary.cache_hit);
+    assert!(messages.iter().any(|message| message.contains("locally")));
+    assert!(!messages.iter().any(|message| message.contains("Uploading")));
+
+    let mut archive = ZipArchive::new(File::open(&output_epub).expect("EPUB should exist"))
+        .expect("EPUB should be readable");
+    let opf = read_zip_entry(&mut archive, "OEBPS/content.opf");
+    assert!(opf.contains("<dc:title>Scanned Comic</dc:title>"));
+    assert!(opf.contains("<dc:creator>Scanner</dc:creator>"));
+    assert!(opf.contains("<meta property=\"rendition:layout\">pre-paginated</meta>"));
+    assert!(opf.contains("properties=\"cover-image\""));
+    let page = read_zip_entry(&mut archive, "OEBPS/text/page-0001.xhtml");
+    assert!(page.contains("name=\"viewport\" content=\"width=4, height=6\""));
+    assert!(page.contains("../images/page-0001.png"));
+
+    // The same PDF with an image that does not cover the page falls back to OCR.
+    let partial = image_pdf(&[PdfImagePage {
+        filter: "FlateDecode",
+        color_space: "DeviceRGB",
+        width,
+        height,
+        image: &compressed,
+        matrix: "2 0 0 3 0 0",
+    }]);
+    fs::write(&cfg.input_pdf, &partial).expect("partial PDF should be written");
+    let error = convert_pdf_to_epub(&cfg).expect_err("partial image page should use OCR fallback");
+    assert_eq!(error.kind, ErrorKind::BadArgs);
+    assert!(error.message.contains("API key"));
+
+    // A DCTDecode JPEG full-page scan also works locally.
+    let jpeg = BASE64
+        .decode("/9j//gAPTGF2YzYzLjEuMTAyAP/bAEMACAQEBAQEBQUFBQUFBgYGBgYGBgYGBgYGBgcHBwgICAcHBwYGBwcICAgICQkJCAgICAkJCgoKDAwLCw4ODhERFP/EAFUAAQEAAAAAAAAAAAAAAAAAAAACAQEAAAAAAAAAAAAAAAAAAAAAEAACAgIDAQEAAAAAAAAAAAADAgQBBhMSBREHIREBAAAAAAAAAAAAAAAAAAAAAP/AABEIAAwACAMBEgACEgADEgD/2gAMAwEAAhEDEQA/AGJJA+VYO/fnBzlv5B6cFxyHHJ7QwSvGGehkDxjrqcslrMK9I3od2S0W7+mxRmz/ABDqn/YUTHxzo4eAq1yJ0+UKSTnQ6I2wcKMvFntF1+rVWzegH//Z")
+        .expect("JPEG fixture should decode");
+    let dct = image_pdf(&[PdfImagePage {
+        filter: "DCTDecode",
+        color_space: "DeviceRGB",
+        width: 8,
+        height: 12,
+        image: &jpeg,
+        matrix: "8 0 0 12 0 0",
+    }]);
+    fs::write(&cfg.input_pdf, &dct).expect("DCT PDF should be written");
+    let summary = convert_pdf_to_epub(&cfg).expect("DCT PDF comic should convert locally");
+    assert_eq!(summary.images, 1);
+    let mut archive = ZipArchive::new(File::open(&output_epub).expect("EPUB should exist"))
+        .expect("EPUB should be readable");
+    let page = read_zip_entry(&mut archive, "OEBPS/text/page-0001.xhtml");
+    assert!(page.contains("name=\"viewport\" content=\"width=8, height=12\""));
+    assert!(page.contains("../images/page-0001.jpg"));
+}
+
+#[test]
+fn pdf_comic_rejects_overlaid_painting_layers_rotation_and_forms() {
+    let workspace = TestWorkspace::new("pdf-comic-overlays");
+    let input_pdf = workspace.path("input/comic.pdf");
+    let output_epub = workspace.path("output/comic.epub");
+    fs::create_dir_all(input_pdf.parent().expect("input parent should exist"))
+        .expect("input directory should be created");
+
+    let image = "q 4 0 0 6 0 0 cm /Im0 Do Q\n";
+    let lettered = format!(
+        "{image}q 1 1 1 rg 0 0 2 2 re f 0 0 0 RG 1 w 0 0 2 2 re S Q\nBT 1 1 Td (WORD) Tj ET\n"
+    );
+    let layers = format!("{image}q 2 0 0 2 1 1 cm /Im1 Do Q\n");
+    let turned = "q -4 0 0 -6 4 6 cm /Im0 Do Q\n".to_string();
+    let form = format!("{image}/Fm0 Do\n");
+    let second_image = b"<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length 0 >>\nstream\n\nendstream";
+    let form_stream =
+        b"<< /Type /XObject /Subtype /Form /BBox [0 0 4 6] /Length 0 >>\nstream\n\nendstream";
+
+    let cases = [
+        PdfFixture {
+            content: &lettered,
+            image_extra: "",
+            resources_extra: "",
+            page_extra: "",
+            extra_bodies: &[],
+        },
+        PdfFixture {
+            content: &layers,
+            image_extra: "",
+            resources_extra: " /Im1 6 0 R",
+            page_extra: "",
+            extra_bodies: &[(6, second_image)],
+        },
+        PdfFixture {
+            content: &turned,
+            image_extra: "",
+            resources_extra: "",
+            page_extra: "",
+            extra_bodies: &[],
+        },
+        PdfFixture {
+            content: &form,
+            image_extra: "",
+            resources_extra: " /Fm0 6 0 R",
+            page_extra: "",
+            extra_bodies: &[(6, form_stream)],
+        },
+    ];
+
+    let mut cfg = fixture_config(input_pdf, output_epub, workspace.path("cache"));
+    cfg.comic_mode = true;
+    cfg.no_cache = true;
+    cfg.api_key = None;
+    for (index, fixture) in cases.iter().enumerate() {
+        fs::write(&cfg.input_pdf, pdf_fixture(fixture)).expect("fixture PDF should be written");
+        let error = match convert_pdf_to_epub(&cfg) {
+            Ok(_) => panic!("case {index} must use the OCR fallback"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind, ErrorKind::BadArgs);
+        assert!(
+            error.message.contains("API key"),
+            "case {index} did not reach OCR fallback: {}",
+            error.message
+        );
+    }
+}
+
+#[test]
+fn pdf_comic_allows_covered_paint_white_background_and_hidden_text() {
+    let workspace = TestWorkspace::new("pdf-comic-scan-content");
+    let input_pdf = workspace.path("input/scan.pdf");
+    let output_epub = workspace.path("output/scan.epub");
+    fs::create_dir_all(input_pdf.parent().expect("input parent should exist"))
+        .expect("input directory should be created");
+
+    let content = "0 0 0 rg 0 0 1 1 re f 1 1 1 rg 0 0 4 6 re f\nq 4 0 0 6 0 0 cm /Im0 Do Q\nBT 3 Tr /F1 12 Tf 1 1 Td (SCAN) Tj ET\n";
+    let fixture = PdfFixture {
+        content,
+        image_extra: "",
+        resources_extra: "",
+        page_extra: "",
+        extra_bodies: &[],
+    };
+    fs::write(&input_pdf, pdf_fixture(&fixture)).expect("fixture PDF should be written");
+    let mut cfg = fixture_config(input_pdf, output_epub, workspace.path("cache"));
+    cfg.comic_mode = true;
+    cfg.no_cache = true;
+    cfg.api_key = None;
+    let summary = convert_pdf_to_epub(&cfg).expect("clean scan should convert locally");
+    assert_eq!(summary.pages_processed, 1);
+    assert_eq!(summary.images, 1);
+}
+
+#[test]
+fn pdf_comic_rejects_inverted_decode_and_visible_annotations() {
+    let workspace = TestWorkspace::new("pdf-comic-decode-annots");
+    let input_pdf = workspace.path("input/comic.pdf");
+    let output_epub = workspace.path("output/comic.epub");
+    fs::create_dir_all(input_pdf.parent().expect("input parent should exist"))
+        .expect("input directory should be created");
+    let image = "q 4 0 0 6 0 0 cm /Im0 Do Q\n";
+    let appearance =
+        b"<< /Type /XObject /Subtype /Form /BBox [0 0 4 6] /Length 0 >>\nstream\n\nendstream";
+    let visible_annotation =
+        b"<< /Type /Annot /Subtype /Square /Rect [0 0 4 6] /F 0 /AP << /N 7 0 R >> >>";
+    let hidden_annotation =
+        b"<< /Type /Annot /Subtype /Square /Rect [0 0 4 6] /F 2 /AP << /N 7 0 R >> >>";
+
+    let mut cfg = fixture_config(input_pdf, output_epub, workspace.path("cache"));
+    cfg.comic_mode = true;
+    cfg.no_cache = true;
+    cfg.api_key = None;
+
+    let inverted = PdfFixture {
+        content: image,
+        image_extra: " /Decode [1 0 1 0 1 0]",
+        resources_extra: "",
+        page_extra: "",
+        extra_bodies: &[],
+    };
+    fs::write(&cfg.input_pdf, pdf_fixture(&inverted)).expect("fixture PDF should be written");
+    let error = convert_pdf_to_epub(&cfg).expect_err("inverted Decode must use OCR fallback");
+    assert_eq!(error.kind, ErrorKind::BadArgs);
+    assert!(error.message.contains("API key"));
+
+    let visible = PdfFixture {
+        content: image,
+        image_extra: "",
+        resources_extra: "",
+        page_extra: " /Annots [6 0 R]",
+        extra_bodies: &[(6, visible_annotation), (7, appearance)],
+    };
+    fs::write(&cfg.input_pdf, pdf_fixture(&visible)).expect("fixture PDF should be written");
+    let error = convert_pdf_to_epub(&cfg).expect_err("visible annotation must use OCR fallback");
+    assert_eq!(error.kind, ErrorKind::BadArgs);
+    assert!(error.message.contains("API key"));
+
+    let hidden = PdfFixture {
+        content: image,
+        image_extra: "",
+        resources_extra: "",
+        page_extra: " /Annots [6 0 R]",
+        extra_bodies: &[(6, hidden_annotation), (7, appearance)],
+    };
+    fs::write(&cfg.input_pdf, pdf_fixture(&hidden)).expect("fixture PDF should be written");
+    let summary = convert_pdf_to_epub(&cfg).expect("hidden annotation should stay local");
+    assert_eq!(summary.images, 1);
+}
+
+struct PdfFixture<'a> {
+    content: &'a str,
+    image_extra: &'a str,
+    resources_extra: &'a str,
+    page_extra: &'a str,
+    extra_bodies: &'a [(usize, &'a [u8])],
+}
+
+fn pdf_fixture(fixture: &PdfFixture<'_>) -> Vec<u8> {
+    let width = 4_u32;
+    let height = 6_u32;
+    let mut pixels = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            pixels.extend_from_slice(&[(x * 60) as u8, (y * 40) as u8, 120]);
+        }
+    }
+    let compressed = zlib_stored(&pixels);
+    let mut bodies = std::collections::BTreeMap::<usize, Vec<u8>>::new();
+    bodies.insert(1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
+    bodies.insert(2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec());
+    bodies.insert(
+        3,
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Resources << /XObject << /Im0 5 0 R{} >> >>{} /Contents 4 0 R >>",
+            fixture.resources_extra, fixture.page_extra
+        )
+        .into_bytes(),
+    );
+    bodies.insert(
+        4,
+        format!(
+            "<< /Length {} >>\nstream\n{}endstream",
+            fixture.content.len(),
+            fixture.content
+        )
+        .into_bytes(),
+    );
+    let image_header = format!(
+        "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode{} /Length {} >>\nstream\n",
+        fixture.image_extra,
+        compressed.len()
+    );
+    let mut image_body = image_header.into_bytes();
+    image_body.extend_from_slice(&compressed);
+    image_body.extend_from_slice(b"\nendstream");
+    bodies.insert(5, image_body);
+    for (id, body) in fixture.extra_bodies {
+        bodies.insert(*id, body.to_vec());
+    }
+    let info_id = bodies.keys().max().copied().unwrap_or(5) + 1;
+    bodies.insert(info_id, b"<< /Title (Test Comic) >>".to_vec());
+
+    let mut output = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n".to_vec();
+    let mut offsets = Vec::new();
+    for id in 1..=info_id {
+        offsets.push(output.len());
+        output.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
+        output.extend_from_slice(&bodies[&id]);
+        output.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = output.len();
+    output.extend_from_slice(format!("xref\n0 {}\n", info_id + 1).as_bytes());
+    output.extend_from_slice(b"0000000000 65535 f \n");
+    for offset in offsets {
+        output.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    output.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R /Info {info_id} 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            info_id + 1
+        )
+        .as_bytes(),
+    );
+    output
+}
+
+struct PdfImagePage<'a> {
+    filter: &'a str,
+    color_space: &'a str,
+    width: u32,
+    height: u32,
+    image: &'a [u8],
+    matrix: &'a str,
+}
+
+fn image_pdf(pages: &[PdfImagePage<'_>]) -> Vec<u8> {
+    let page_count = pages.len();
+    let mut bodies = std::collections::BTreeMap::<usize, Vec<u8>>::new();
+    let mut page_ids = Vec::new();
+    for (index, page) in pages.iter().enumerate() {
+        let PdfImagePage {
+            filter,
+            color_space,
+            width,
+            height,
+            image,
+            matrix,
+        } = page;
+        let page_id = 3 + index * 3;
+        let content_id = page_id + 1;
+        let image_id = page_id + 2;
+        page_ids.push(page_id);
+
+        let content = format!("q {matrix} cm /Im0 Do Q\n");
+        bodies.insert(
+            content_id,
+            format!(
+                "<< /Length {} >>\nstream\n{content}endstream",
+                content.len()
+            )
+            .into_bytes(),
+        );
+        let image_header = format!(
+            "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /{color_space} /BitsPerComponent 8 /Filter /{filter} /Length {} >>\nstream\n",
+            image.len()
+        );
+        let mut image_body = image_header.into_bytes();
+        image_body.extend_from_slice(image);
+        image_body.extend_from_slice(b"\nendstream");
+        bodies.insert(image_id, image_body);
+        bodies.insert(
+            page_id,
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Resources << /XObject << /Im0 {image_id} 0 R >> >> /Contents {content_id} 0 R >>"
+            )
+            .into_bytes(),
+        );
+    }
+    let kids = page_ids
+        .iter()
+        .map(|id| format!("{id} 0 R"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    bodies.insert(1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
+    bodies.insert(
+        2,
+        format!("<< /Type /Pages /Kids [{kids}] /Count {page_count} >>").into_bytes(),
+    );
+    let info_id = 3 + page_count * 3;
+    bodies.insert(
+        info_id,
+        b"<< /Title (Scanned Comic) /Author (Scanner) >>".to_vec(),
+    );
+
+    let mut output = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n".to_vec();
+    let mut offsets = Vec::new();
+    for id in 1..=info_id {
+        offsets.push(output.len());
+        output.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
+        output.extend_from_slice(&bodies[&id]);
+        output.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = output.len();
+    output.extend_from_slice(format!("xref\n0 {}\n", info_id + 1).as_bytes());
+    output.extend_from_slice(b"0000000000 65535 f \n");
+    for offset in offsets {
+        output.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    output.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R /Info {info_id} 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            info_id + 1
+        )
+        .as_bytes(),
+    );
+    output
+}
+
+fn zlib_stored(data: &[u8]) -> Vec<u8> {
+    let mut output = vec![0x78, 0x01];
+    let chunks = data.chunks(65_535).collect::<Vec<_>>();
+    for (index, chunk) in chunks.iter().enumerate() {
+        let last = index + 1 == chunks.len();
+        output.push(if last { 0x01 } else { 0x00 });
+        let length = chunk.len() as u16;
+        output.extend_from_slice(&length.to_le_bytes());
+        output.extend_from_slice(&(!length).to_le_bytes());
+        output.extend_from_slice(chunk);
+    }
+    let mut a: u32 = 1;
+    let mut b: u32 = 0;
+    for byte in data {
+        a = (a + u32::from(*byte)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    output.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    output
+}
+
 fn fixture_config(input_pdf: PathBuf, output_epub: PathBuf, cache_dir: PathBuf) -> ConvertConfig {
     ConvertConfig {
         input_pdf,
