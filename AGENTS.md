@@ -127,7 +127,7 @@ Key modules:
 - `cbz.rs`: safe local CBZ inspection, ComicInfo parsing, image validation/order, and fixed-layout rendering
 - `normalize.rs`: placeholder replacement, chapterization, XHTML rendering
 - `epub.rs`: EPUB packaging (zip + `content.opf` + `nav.xhtml`)
-- `validate.rs`: optional `epubcheck` execution
+- `validate.rs`: optional `epubcheck` execution with a bounded timeout, bounded output capture, process-tree termination on timeout, and structured diagnostic counts (summary line or diagnostic prefixes, never substring matches)
 
 ## CLI Contract
 
@@ -154,6 +154,7 @@ Notable options:
 - `--no-cache`
 - `--validate`
 - `--epubcheck-bin`
+- `--epubcheck-timeout SECONDS` (default 120; process tree is stopped on timeout)
 - `--debug-dir`
 - `--keep-remote-file`
 - `--delete-source`

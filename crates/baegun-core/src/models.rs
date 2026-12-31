@@ -61,6 +61,7 @@ pub struct ConvertConfig {
     pub no_cache: bool,
     pub validate: bool,
     pub epubcheck_bin: String,
+    pub epubcheck_timeout_secs: u64,
     pub keep_remote_file: bool,
     pub fail_on_warn: bool,
     pub debug_dir: Option<PathBuf>,

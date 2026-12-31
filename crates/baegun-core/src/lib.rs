@@ -21,11 +21,13 @@ pub use models::{
     OcrImage, OcrPage, OcrTable, PageProgressionDirection, RemoteCleanup, RemoteCleanupStatus,
     SourceFormat, TableFormat, ValidationResult,
 };
+pub use validate::DEFAULT_EPUBCHECK_TIMEOUT_SECS;
 
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
+use std::time::Duration;
 
 pub fn detect_source_format(path: &Path) -> Result<SourceFormat> {
     if !path.exists() {
@@ -276,8 +278,13 @@ where
                     Some(cache_hit),
                 );
 
-                validate::run_epubcheck(&cfg.epubcheck_bin, temporary_path, cfg.fail_on_warn)
-                    .map(Some)
+                validate::run_epubcheck(
+                    &cfg.epubcheck_bin,
+                    temporary_path,
+                    cfg.fail_on_warn,
+                    Duration::from_secs(cfg.epubcheck_timeout_secs),
+                )
+                .map(Some)
             } else {
                 Ok(None)
             }
@@ -363,8 +370,13 @@ where
                     "Running epubcheck validation",
                     Some(false),
                 );
-                validate::run_epubcheck(&cfg.epubcheck_bin, temporary_path, cfg.fail_on_warn)
-                    .map(Some)
+                validate::run_epubcheck(
+                    &cfg.epubcheck_bin,
+                    temporary_path,
+                    cfg.fail_on_warn,
+                    Duration::from_secs(cfg.epubcheck_timeout_secs),
+                )
+                .map(Some)
             } else {
                 Ok(None)
             }
